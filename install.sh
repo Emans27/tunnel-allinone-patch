@@ -8200,9 +8200,19 @@ Type=simple
 # Tanpa DNAT, rentang 1-65535 mati -> klien "host:1-65535@user:pass" (SSH UDP /
 # HTTP Custom) tak bisa konek. Karena itu DNAT dipasang DI SINI.
 # ZiVPN WAJIB di-ACCEPT lebih dulu agar tak tertelan redirect 1-65535.
+# SlowDNS (:53) + :5300 WAJIB di-RETURN juga. Tanpa ini, REDIRECT 1-65535
+# menangkap UDP :53 SEBELUM sampai ke socket slowdns-server -> slowdns tak
+# pernah menerima query (balasan timeout dari luar). --exclude 53 hanya
+# memengaruhi binary udp-custom, bukan rule kernel PREROUTING ini.
+# Sama untuk OpenVPN-DNS :53 (protokol udp, ikut tertelan).
+# RETURN bukan ACCEPT: biarkan paket lanjut ke socket slowdns (listener :53).
 ExecStartPre=-/bin/bash -c '\
 iptables -t nat -C PREROUTING -p udp --dport ${LISTEN_PORT} -j ACCEPT 2>/dev/null || \
 iptables -t nat -I PREROUTING -p udp --dport ${LISTEN_PORT} -j ACCEPT; \
+iptables -t nat -C PREROUTING -p udp --dport 53 -j RETURN 2>/dev/null || \
+iptables -t nat -I PREROUTING -p udp --dport 53 -j RETURN; \
+iptables -t nat -C PREROUTING -p udp --dport 5300 -j RETURN 2>/dev/null || \
+iptables -t nat -I PREROUTING -p udp --dport 5300 -j RETURN; \
 iptables -t nat -C PREROUTING -p udp --dport 1:65535 -j REDIRECT --to-ports ${LISTEN_PORT} 2>/dev/null || \
 iptables -t nat -A PREROUTING -p udp --dport 1:65535 -j REDIRECT --to-ports ${LISTEN_PORT}'
 ExecStop=-/bin/bash -c 'iptables -t nat -D PREROUTING -p udp --dport 1:65535 -j REDIRECT --to-ports ${LISTEN_PORT} 2>/dev/null; iptables -t nat -D PREROUTING -p udp --dport ${LISTEN_PORT} -j ACCEPT 2>/dev/null'
