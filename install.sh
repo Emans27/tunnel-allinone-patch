@@ -12311,6 +12311,24 @@ exit 0
 __EMBED_EOF__
 chmod 755 "$ETC/cron/banner_guard.sh" 2>/dev/null || true
 chmod 755 "$ETC/cron/bot_notify.sh"
+cat > "$ETC/cron/export_json.sh" << '__EMBED_EOF__'
+#!/bin/bash
+# mytunnel cron/export_json.sh - export akun ke JSON (harian) lalu kirim ke admin via Telegram
+# Dipakai untuk migrasi akun ke VPS baru: JSON tidak membawa sertifikat/domain.
+BASE="${MYTUNNEL_PREFIX:-}"
+ETC="$( [ -n "$BASE" ] && echo "$BASE/etc/mytunnel" || echo "/etc/mytunnel" )"
+JSON=$(bash "$ETC/features/backup.sh" export-json 2>/dev/null)
+[ -s "$JSON" ] || exit 0
+CONF="$ETC/config/bot.conf"
+[ -f "$CONF" ] || exit 0
+# shellcheck disable=SC1090
+. "$CONF" 2>/dev/null || exit 0
+[ -z "${BOT_TOKEN:-}" ] || [ -z "${ADMIN_ID:-}" ] && exit 0
+curl -s -m 60 -o /dev/null -F "chat_id=$ADMIN_ID" -F "document=@$JSON" \
+  "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" 2>/dev/null || true
+echo "[$(date '+%F %T')] export_json $(basename "$JSON")" >> "$( [ -n "$BASE" ] && echo "$BASE" || echo "" )/var/log/mytunnel.log" 2>/dev/null || true
+__EMBED_EOF__
+chmod 755 "$ETC/cron/export_json.sh" 2>/dev/null || true
 cat > "$ETC/bot/bot.sh" << '__EMBED_EOF__'
 #!/bin/bash
 # mytunnel bot/bot.sh - daemon long-polling (curl + jq, admin-only) - READ-ONLY + backup/restore
@@ -12358,14 +12376,18 @@ handle_update(){
   [ -z "$doc_size" ] && doc_size=0
   if [ -n "$doc_id" ]; then
     if [ "$chat_id" != "$ADMIN_ID" ] && [ "$from_id" != "$ADMIN_ID" ]; then return 0; fi
-    # hanya terima .zip / .tar.gz / .tgz / .gz (backup) - tolak file lain
+    # terima arsip backup (.zip/.tar.gz) dan JSON akun (mytunnel-accounts-*.json)
     case "$doc_name" in
       *.zip|*.tar.gz|*.tgz|*.tar|*.gz) ;;
-      *) send_msg "$ADMIN_ID" "Restore ditolak: kirim file backup .zip / .tar.gz (mytunnel-*.zip)"; return 0;;
+      *.json) ;;
+      *) send_msg "$ADMIN_ID" "Restore ditolak: kirim .zip / .tar.gz atau .json (mytunnel-accounts-*.json)"; return 0;;
     esac
     if [ "$doc_size" -gt 25000000 ] 2>/dev/null; then send_msg "$ADMIN_ID" "File terlalu besar (>25MB)"; return 0; fi
     local reply
-    reply=$(bh_restore_from_telegram "$doc_id" "$doc_name" 2>&1 | head -n 40)
+    case "$doc_name" in
+      *.json) reply=$(bh_restore_json_from_telegram "$doc_id" "$doc_name" 2>&1 | head -n 40) ;;
+      *)      reply=$(bh_restore_from_telegram "$doc_id" "$doc_name" 2>&1 | head -n 40) ;;
+    esac
     [ -z "$reply" ] && reply="Restore selesai (cek log)"
     reply=$(echo "$reply" | head -c 4000)
     send_msg "$ADMIN_ID" "$reply"
@@ -12756,6 +12778,39 @@ PYPY
   bh_log "bot restore $file_name ok pre=$pre_arch"
   echo "Restore OK: $file_name"
   echo "Pre-restore backup: $(basename "$pre_arch")"
+}
+
+# Restore akun dari file JSON yang dikirim admin ke bot.
+# JSON hanya membawa akun (user/password/uuid/expiry/limit) — tanpa sertifikat/domain,
+# jadi aman dipakai di VPS baru. Didelegasikan ke features/backup.sh restore-json-file
+# supaya satu implementasi saja (db + useradd + chpasswd + xray client + restart).
+bh_restore_json_from_telegram(){
+  local file_id="$1" file_name="$2"
+  local conf="$ETC/config/bot.conf"
+  [ -f "$conf" ] || { echo "bot.conf tidak ada"; return 1; }
+  # shellcheck disable=SC1090
+  . "$conf" 2>/dev/null || true
+  [ -z "${BOT_TOKEN:-}" ] || [ -z "${ADMIN_ID:-}" ] && { echo "Token/admin kosong"; return 1; }
+  local resp fpath
+  resp=$(curl -fsS --max-time 15 "https://api.telegram.org/bot${BOT_TOKEN}/getFile" -d "file_id=${file_id}" 2>&1 || true)
+  echo "$resp" | jq -e '.ok == true' >/dev/null 2>&1 || { echo "Gagal getFile: $(echo "$resp" | head -c 200)"; return 1; }
+  fpath=$(echo "$resp" | jq -r '.result.file_path // empty' 2>/dev/null)
+  [ -z "$fpath" ] && { echo "file_path kosong"; return 1; }
+  local f
+  f=$(mktemp "/tmp/mytunnel-json-XXXXXX.json" 2>/dev/null) || { echo "mktemp gagal"; return 1; }
+  if ! curl -fsS --proto '=https' --tlsv1.2 --max-time 60 \
+        "https://api.telegram.org/file/bot${BOT_TOKEN}/${fpath}" -o "$f" 2>&1; then
+    echo "Download gagal"; rm -f "$f"; return 1
+  fi
+  chmod 600 "$f" 2>/dev/null || true
+  local bs="$ETC/features/backup.sh"
+  [ -f "$bs" ] || { echo "features/backup.sh tidak ada"; rm -f "$f"; return 1; }
+  local out
+  out=$(bash "$bs" restore-json-file "$f" 2>&1)
+  rm -f "$f" 2>/dev/null || true
+  bh_log "bot restore json $file_name"
+  echo "$out"
+  echo "Restore JSON OK: $file_name"
 }
 
 __EMBED_EOF__
@@ -14277,56 +14332,118 @@ __EMBED_EOF__
 chmod 755 "$ETC/features/services.sh"
 cat > "$ETC/features/backup.sh" << '__EMBED_EOF__'
 #!/bin/bash
-# mytunnel features/backup.sh - backup & restore (60 kolom, 600, validasi, rollback)
+# mytunnel features/backup.sh - backup & restore lengkap (kotak biru, 600, validasi, rollback)
 # shellcheck disable=SC1091,SC1090,SC2154
+set -u
 BASE="${MYTUNNEL_PREFIX:-}"
 ETC="${BASE}/etc/mytunnel"
-# NOTE: Jangan pakai BASE untuk ETC/REAL_BACKUP_DIR. Di menu, BASE ter-set ke
-# /etc/mytunnel (penuh) melewati variabel global, tapi backup.sh dieksekusi
-# sebagai proses bash terpisah (bash "$BASE/features/backup.sh" backup) sehingga
-# BASE yang sampai ke skrip ini tetap MYTUNNEL_PREFIX (=kosong di produksi).
-# Semua path data harus tetap absolut (/root/backup, /usr/local/etc/xray/...).
 [ -z "$BASE" ] && ETC="/etc/mytunnel"
-# Produksi: /root/backup (BASE kosong). Test mode: tetap di dalam $BASE.
 if [ -n "$BASE" ]; then REAL_BACKUP_DIR="$BASE/root/backup"; else REAL_BACKUP_DIR="/root/backup"; fi
 LOG="${BASE}/var/log/mytunnel.log"
 [ -z "$BASE" ] && LOG="/var/log/mytunnel.log"
 XRAY_CFG="/usr/local/etc/xray/config.json"
 [ -n "$BASE" ] && [ -f "$BASE/usr/local/etc/xray/config.json" ] && XRAY_CFG="$BASE/usr/local/etc/xray/config.json"
-# Root tar: arsip berisi path relatif ke / (etc/mytunnel, usr/local/etc/xray/...).
-# Di produksi BASE kosong -> TAR_ROOT="/"; di test mode -> $BASE.
 TAR_ROOT="${BASE:-/}"
-# tambahan manual: fh_log (features_helpers) + ah_notify_admin (advanced_helpers)
-for _f in "$ETC/lib/features_helpers.sh" "$ETC/lib/advanced_helpers.sh"; do [ -f "$_f" ] && . "$_f" 2>/dev/null || true; done
-for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/features_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
+VERSION="$(cat "${BASE}/etc/mytunnel/VERSION" 2>/dev/null || echo v1.10.5)"
+# lib/helpers.sh memakai $MYTUNNEL_PREFIX tanpa default; set -u akan mematikan skrip
+# saat source. Isi dulu sebelum memuat helper.
+: "${MYTUNNEL_PREFIX:=}"
+# Helper bersama (features_helpers -> fh_log/fh_need_confirm, advanced_helpers -> ah_notify_admin)
+for _f in "$ETC/lib/features_helpers.sh" "$ETC/lib/advanced_helpers.sh" \
+          "$ETC/lib/xray_helpers.sh" "$ETC/lib/proto_helpers.sh" \
+          "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh"; do
+  [ -f "$_f" ] && . "$_f" 2>/dev/null || true
+done
+# Sumber di atas boleh mengubah BASE/ETC/XRAY_CFG; paksa lagi agar konsisten.
+BASE="${MYTUNNEL_PREFIX:-}"; ETC="${BASE}/etc/mytunnel"; [ -z "$BASE" ] && ETC="/etc/mytunnel"
+XRAY_CFG="/usr/local/etc/xray/config.json"
+[ -n "$BASE" ] && [ -f "$BASE/usr/local/etc/xray/config.json" ] && XRAY_CFG="$BASE/usr/local/etc/xray/config.json"
+TAR_ROOT="${BASE:-/}"
 RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
 CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"
+BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"; GREY="${GREY:-$'\033[0;37m'}"
 
 pause() { [ -n "$MYTUNNEL_PREFIX" ] && return 0; [ ! -t 0 ] && return 0; echo ""; read -rp " Tekan Enter..." _ 2>/dev/null || true; }
+_confirm() { declare -f fh_need_confirm >/dev/null 2>&1 && fh_need_confirm "$1" || { local a; read -rp "$1 [y/N]: " a; [[ "$a" =~ ^[yY]$ ]]; }; }
 
-# Backup format: .zip (python3 zipfile stdlib). Fallback tar.gz kalau python3 absen.
-# Semua item adalah path RELATIF terhadap TAR_ROOT, dan nama entry di dalam arsip
-# juga relatif terhadap TAR_ROOT, supaya restore bisa langsung ke TAR_ROOT baik di
-# produksi (TAR_ROOT=/) maupun test mode (TAR_ROOT=$MYTUNNEL_PREFIX).
+# ---------- helper umum ----------
+# Hitung baris akun valid di file db (abaikan komentar/baris kosong)
+_count_db() {
+  [ -f "$1" ] || { echo 0; return; }
+  # grep -c tetap mencetak 0 saat tak ada match tapi exit 1 -> jangan tambah echo 0 lagi
+  grep -cE '^[^|#]+[|]' "$1" 2>/dev/null || true
+}
+# true kalau user ada di /etc/passwd
+_sys_user_exists() { id "$1" >/dev/null 2>&1; }
+# Ambil IP publik VPS (non-private); kosong kalau tak terdeteksi
+_ip_now() {
+  local ips
+  ips=$( { ip -o -4 addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1
+           command -v curl >/dev/null 2>&1 && curl -s -m 8 ifconfig.me 2>/dev/null; } \
+         | grep -E '^[0-9]+\.[0-9]+\.' | sort -u )
+  echo "$ips" | grep -vE '^(10\.|172\.1[6-9]\.|172\.2[0-9]\.|172\.3[01]\.|127\.|169\.254\.)' | head -1
+}
+# Baca BOT_TOKEN dan ADMIN_ID dari bot/bot.conf (tanpa meng-source: hindari eksekusi)
+_bot_conf() { # $1=var keluar token $2=var keluar admin (nameref)
+  local -n _t="$1" _c="$2"
+  _t=""; _c=""
+  # config bot: bot/bot.conf atau config/bot.conf (cron/bot_notify.sh & advanced_helpers pakai yang kedua)
+  local bf
+  for bf in "$ETC/bot/bot.conf" "$ETC/config/bot.conf"; do
+    [ -f "$bf" ] || continue
+    _t=$(sed -n 's/^BOT_TOKEN=.*["'\'']\{1\}\([^"'\'']*\)["'\'']\{1\}.*$/\1/p; s/^BOT_TOKEN=\([^"'\'' ][^"'\'' ]*\).*$/\1/p' "$bf" 2>/dev/null | head -1)
+    _c=$(sed -n 's/^ADMIN_ID=.*["'\'']\{1\}\([^"'\'']*\)["'\'']\{1\}.*$/\1/p; s/^ADMIN_ID=\([^"'\'' ][^"'\'' ]*\).*$/\1/p' "$bf" 2>/dev/null | head -1)
+    [ -n "$_t" ] && break
+  done
+}
+# Kirim pesan ke admin via bot Telegram; diam bila token/admin kosong
+_kirim_telegram() { # $1=teks
+  local token admin
+  _bot_conf token admin
+  { [ -z "$token" ] || [ -z "$admin" ]; } && return 0
+  curl -s -m 15 -o /dev/null \
+    --data-urlencode "chat_id=$admin" --data-urlencode "text=$1" \
+    "https://api.telegram.org/bot${token}/sendMessage" 2>/dev/null || true
+}
+# Kirim dokumen (arsip/JSON) ke chat admin via sendDocument
+_kirim_dokumen() { # $1=file $2=caption
+  local token admin f="$1" cap="${2:-}"
+  _bot_conf token admin
+  { [ -z "$token" ] || [ -z "$admin" ]; } && return 0
+  [ -s "$f" ] || return 0
+  curl -s -m 120 -o /dev/null -F "chat_id=$admin" -F "document=@$f" \
+    ${cap:+-F "caption=$cap"} "https://api.telegram.org/bot${token}/sendDocument" 2>/dev/null || true
+}
+
+# ---------- daftar item backup ----------
+# Semua entri RELATIF terhadap TAR_ROOT; folder/file yang tak ada otomatis dilewati.
 _backup_items() {
   BACKUP_ITEMS=()
   [ -d "$ETC" ] && BACKUP_ITEMS+=("etc/mytunnel")
-  [ -f "$XRAY_CFG" ] && BACKUP_ITEMS+=("${XRAY_CFG#"$TAR_ROOT"}")
+  [ -d "$TAR_ROOT/var/lib/mytunnel" ] && BACKUP_ITEMS+=("var/lib/mytunnel")
+  [ -d "$TAR_ROOT/etc/zivpn" ] && BACKUP_ITEMS+=("etc/zivpn")
+  [ -d "$TAR_ROOT/etc/stunnel" ] && BACKUP_ITEMS+=("etc/stunnel")
   [ -d "$TAR_ROOT/etc/openvpn" ] && BACKUP_ITEMS+=("etc/openvpn")
+  [ -d "$TAR_ROOT/opt/login-report" ] && BACKUP_ITEMS+=("opt/login-report")
+  [ -f "$TAR_ROOT/etc/ssh/sshd_config" ] && BACKUP_ITEMS+=("etc/ssh/sshd_config")
+  # dropbear: config unit + host key/banner (host key dipakai ulang agar fingerprint klien tetap)
+  [ -f "$TAR_ROOT/etc/default/dropbear" ] && BACKUP_ITEMS+=("etc/default/dropbear")
+  [ -d "$TAR_ROOT/etc/dropbear" ] && BACKUP_ITEMS+=("etc/dropbear")
+  [ -f "$XRAY_CFG" ] && BACKUP_ITEMS+=("${XRAY_CFG#"$TAR_ROOT"}")
   [ -f "$TAR_ROOT/etc/nginx/conf.d/mytunnel.conf" ] && BACKUP_ITEMS+=("etc/nginx/conf.d/mytunnel.conf")
   # locations.inc + realip.conf WAJIB: tanpa keduanya nginx rusak saat restore
-  # (tanpa realip.conf -> unknown "cf_ip"; tanpa locations.inc -> endpoint WS hilang).
-  # Glob [ -e ] supaya tak menambah entri kalau filenya memang tak ada.
   for _inc in "$TAR_ROOT/etc/nginx/conf.d/mytunnel-locations.inc" \
               "$TAR_ROOT/etc/nginx/conf.d/mytunnel-realip.conf"; do
     [ -e "$_inc" ] && BACKUP_ITEMS+=("etc/nginx/conf.d/$(basename "$_inc")")
   done
   [ -d "$TAR_ROOT/etc/mytunnel/cert" ] && BACKUP_ITEMS+=("etc/mytunnel/cert")
+  [ -d "$TAR_ROOT/root/.acme.sh" ] && BACKUP_ITEMS+=("root/.acme.sh")
   [ ${#BACKUP_ITEMS[@]} -eq 0 ] && BACKUP_ITEMS+=("etc/mytunnel")
 }
 
-# $1 = file output ; sisa arg = path relatif terhadap TAR_ROOT
+# ---------- pembuat arsip zip ----------
+# $1=file output ; sisa arg = path relatif terhadap TAR_ROOT.
+# Pakai python3 zipfile (stdlib) supaya tidak bergantung pada binari zip.
 _zip_create() {
   local out="$1"; shift
   MTK_ROOT="$TAR_ROOT" MTK_ITEMS="$*" python3 - "$out" <<'PYPY'
@@ -14335,70 +14452,377 @@ out = sys.argv[1]
 root = os.environ["MTK_ROOT"]
 n = 0
 seen_dirs = set()
+def add_dir_entries(base):
+    # Tulis entri folder induk (ending '/') dulu: tanpa ini sebagian tool zip
+    # di Windows/Android menampilkan arsip 'kosong' walau isinya utuh.
+    rel = os.path.relpath(base, root).replace("\\", "/")
+    if rel in ("..", ".", ""): return
+    parts = rel.split("/")
+    for i in range(1, len(parts) + 1):
+        d = "/".join(parts[:i]) + "/"
+        if d not in seen_dirs:
+            seen_dirs.add(d)
+            zi = zipfile.ZipInfo(d, date_time=(2020, 1, 1, 0, 0, 0))
+            zi.external_attr = 0o40755 << 16 | 0x10
+            z.writestr(zi, "")
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-    def add_dir_entries(base):
-        """Tulis entri folder induk (ending '/') dulu. Tanpa ini sebagian tool
-        zip di Windows/Android menampilkan arsip 'kosong' walau isinya utuh,
-        karena zip ini tak punya directory entries."""
-        rel = os.path.relpath(base, root).replace("\\", "/")
-        if rel in ("..", ".", ""):
-            return
-        parts = rel.split("/")
-        for i in range(1, len(parts) + 1):
-            d = "/".join(parts[:i]) + "/"
-            if d not in seen_dirs:
-                seen_dirs.add(d)
-                zi = zipfile.ZipInfo(d, date_time=(2020, 1, 1, 0, 0, 0))
-                zi.external_attr = 0o40755 << 16 | 0x10  # drwxr-xr-x + MS-DOS dir bit
-                z.writestr(zi, "")
+    def add_file(fp, rel):
+        # set external_attr supaya mode (termasuk +x) ikut tersimpan;
+        # extractall() tak memulihkannya, tapi restaure handler memakainya.
+        st = os.stat(fp)
+        zi = zipfile.ZipInfo(rel, date_time=(2020, 1, 1, 0, 0, 0))
+        zi.compress_type = zipfile.ZIP_DEFLATED
+        zi.external_attr = (st.st_mode & 0xFFFF) << 16
+        with open(fp, "rb") as fh:
+            z.writestr(zi, fh.read())
     for rel in os.environ["MTK_ITEMS"].split():
         p = os.path.normpath(os.path.join(root, rel))
-        if not os.path.exists(p):
-            continue
+        if not os.path.exists(p): continue
         if os.path.isdir(p):
             for base, _dirs, fs in os.walk(p):
                 add_dir_entries(base)
                 for f in fs:
                     fp = os.path.join(base, f)
-                    z.write(fp, os.path.relpath(fp, root))
+                    add_file(fp, os.path.relpath(fp, root))
                     n += 1
         else:
             add_dir_entries(os.path.dirname(p))
-            z.write(p, os.path.relpath(p, root))
+            add_file(p, os.path.relpath(p, root))
             n += 1
 sys.exit(0 if n else 1)
 PYPY
 }
 
+# ---------- manifest ----------
+# zip: MANIFEST.txt + root/crontab.txt masuk ke arsip. tar.gz: sidecar *.manifest.txt
+# (gzip tak bisa di-append). Berisi versi, domain, IP lama, tanggal, jumlah akun.
+_write_manifest() { # $1=arsip $2=tmpdir
+  local arch="$1" tmp="$2" domain ip_now
+  mkdir -p "$tmp/root" 2>/dev/null || true
+  domain=$(cat "$ETC/config/domain.txt" 2>/dev/null | tr -d ' \r\n'); [ -z "$domain" ] && domain="-"
+  ip_now=$(_ip_now); [ -z "$ip_now" ] && ip_now="-"
+  cat > "$tmp/MANIFEST.txt" <<EOF
+MYTUNNEL BACKUP MANIFEST
+version=$VERSION
+tanggal=$(date '+%Y-%m-%d %H:%M:%S %Z')
+domain=$domain
+ip_lama=$ip_now
+ssh_accounts=$(_count_db "$ETC/db/ssh.txt")
+vmess_accounts=$(_count_db "$ETC/db/vmess.txt")
+vless_accounts=$(_count_db "$ETC/db/vless.txt")
+trojan_accounts=$(_count_db "$ETC/db/trojan.txt")
+arsip=$(basename "$arch")
+EOF
+  crontab -l 2>/dev/null > "$tmp/root/crontab.txt" || true
+  case "$arch" in
+    *.zip)
+      python3 - "$arch" "$tmp" <<'PYPY' 2>/dev/null || true
+import sys, zipfile, os
+arch, tmp = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(arch, "a") as z:
+    for rel in ("MANIFEST.txt", "root/crontab.txt"):
+        p = os.path.join(tmp, rel)
+        if os.path.exists(p) and os.path.getsize(p) > 0:
+            z.write(p, rel)
+PYPY
+      ;;
+    *) cp -f "$tmp/MANIFEST.txt" "$arch.manifest.txt" 2>/dev/null || true
+       chmod 600 "$arch.manifest.txt" 2>/dev/null || true ;;
+  esac
+}
+
+# ---------- export akun ke JSON ----------
+# Escape aman untuk nilai string JSON (backslash, kutip, newline, tab, CR).
+_json_esc() {
+  local s="$1"
+  s=${s//\\/\\\\}; s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}; s=${s//$'\r'/}; s=${s//$'\t'/\\t}
+  printf '%s' "$s"
+}
+
+# Bangun array JSON dari file db. $1=proto $2=file db $3=daftar nama field (dipisah spasi)
+# Field db selalu: user|secret|expiry|limit_ip|quota|used|status (ssh: user|password|expiry|limit|status)
+_json_array() { # $1=proto $2=db $3=fields
+  local proto="$1" db="$2" fields="$3" line first=1 out=""
+  [ -f "$db" ] || { printf '[]'; return 0; }
+  out="["
+  while IFS='|' read -r -a F || [ ${#F[@]} -gt 0 ]; do
+    [ ${#F[@]} -eq 0 ] && continue
+    [ -z "${F[0]}" ] && continue
+    case "${F[0]}" in \#*) continue ;; esac
+    [ $first -eq 0 ] && out+=","
+    first=0
+    out+="{"
+    local i=0 nf name val sep=""
+    for name in $fields; do
+      val="${F[$i]:-}"
+      if [ "$name" = "limit" ] || [ "$name" = "limit_ip" ] || [ "$name" = "quota" ] || [ "$name" = "used" ]; then
+        [[ "$val" =~ ^[0-9]+$ ]] || val=0
+      elif [ -z "$val" ]; then
+        val="0"
+        [ "$name" = "status" ] && val="active"
+        [ "$name" = "expiry" ] && val="2099-01-01"
+      fi
+      out+="$sep\"$name\":\"$(_json_esc "$val")\""
+      sep=","
+      i=$((i+1))
+    done
+    out+="}"
+  done < "$db"
+  out+="]"
+  printf '%s' "$out"
+}
+
+# Export semua akun ke /root/backup/mytunnel-accounts-<ts>-WIB.json (600).
+# Struktur: meta + array per protokol. jq dipakai untuk validasi/pretty-print bila ada.
+export_accounts_json() { # $1=opsional path output; echo path ke stdout
+  local ts out domain brand total ssh_n vm_n vl_n tr_n tmpjson
+  ts=$(date +%Y%m%d-%H%M%S 2>/dev/null)
+  out="${1:-$REAL_BACKUP_DIR/mytunnel-accounts-$ts-WIB.json}"
+  mkdir -p "$(dirname "$out")" 2>/dev/null || true
+  domain=$(cat "$ETC/config/domain.txt" 2>/dev/null | tr -d ' \r\n'); [ -z "$domain" ] && domain="-"
+  brand=$(cat "$ETC/config/brand.txt" 2>/dev/null | tr -d '\r\n'); [ -z "$brand" ] && brand="MyTunnel"
+  ssh_n=$(_count_db "$ETC/db/ssh.txt"); vm_n=$(_count_db "$ETC/db/vmess.txt")
+  vl_n=$(_count_db "$ETC/db/vless.txt"); tr_n=$(_count_db "$ETC/db/trojan.txt")
+  total=$((ssh_n + vm_n + vl_n + tr_n))
+  tmpjson=$(mktemp)
+  {
+    printf '{\n"meta":{"script":"MyTunnel","version":"%s","brand":"%s","domain":"%s","ip":"%s","created":"%s","total":%d,"count":{"ssh":%d,"vmess":%d,"vless":%d,"trojan":%d}},\n' \
+      "$(_json_esc "$VERSION")" "$(_json_esc "$brand")" "$(_json_esc "$domain")" "$(_json_esc "$(_ip_now)")" \
+      "$(date '+%Y-%m-%d %H:%M:%S WIB' 2>/dev/null)" "$total" "$ssh_n" "$vm_n" "$vl_n" "$tr_n"
+    printf '"ssh":%s,\n'    "$(_json_array ssh    "$ETC/db/ssh.txt"    "user password expiry limit status")"
+    printf '"vmess":%s,\n'  "$(_json_array vmess  "$ETC/db/vmess.txt"  "user uuid expiry limit_ip quota used status")"
+    printf '"vless":%s,\n'  "$(_json_array vless  "$ETC/db/vless.txt"  "user uuid expiry limit_ip quota used status")"
+    printf '"trojan":%s\n'  "$(_json_array trojan "$ETC/db/trojan.txt" "user password expiry limit_ip quota used status")"
+    printf '}\n'
+  } > "$tmpjson" 2>/dev/null
+  # jq (kalau ada) memvalidasi + merapikan; kalau tidak, hasil bash dipakai apa adanya
+  if command -v jq >/dev/null 2>&1 && jq -e . "$tmpjson" >/dev/null 2>&1; then
+    jq . "$tmpjson" > "$out" 2>/dev/null || cp -f "$tmpjson" "$out" 2>/dev/null
+  else
+    cp -f "$tmpjson" "$out" 2>/dev/null
+  fi
+  rm -f "$tmpjson" 2>/dev/null
+  chmod 600 "$out" 2>/dev/null || true
+  printf '%s' "$out"
+}
+
+# ---------- restore dari JSON ----------
+# Validasi struktur JSON: harus object dengan minimal satu key akun berupa array.
+_json_valid() { # $1=file
+  local f="$1"
+  [ -s "$f" ] || return 1
+  if command -v jq >/dev/null 2>&1; then
+    jq -e 'type=="object" and ((.ssh//.vmess//.vless//.trojan)|type=="array")' "$f" >/dev/null 2>&1
+  else
+    python3 - "$f" <<'PYPY' 2>/dev/null
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    ok = isinstance(d, dict) and any(isinstance(d.get(k), list) for k in ("ssh","vmess","vless","trojan"))
+    sys.exit(0 if ok else 1)
+except Exception:
+    sys.exit(1)
+PYPY
+  fi
+}
+# Cetak baris "field1|field2|..." dari JSON (satu baris per akun) untuk proto tertentu.
+# $1=file json $2=proto -> stdout TSV dengan pemisah "|"
+_json_rows() { # $1=file $2=proto
+  local f="$1" p="$2"
+  if command -v jq >/dev/null 2>&1; then
+    case "$p" in
+      ssh)    jq -r '(.ssh//[])[] | [.user//"",.password//"",.expiry//"",(.limit//0|tostring),(.status//"active")] | join("|")' "$f" 2>/dev/null ;;
+      vmess|vless) jq -r --arg p "$p" '(.[$p]//[])[] | [.user//"",.uuid//"",.expiry//"",(.limit_ip//0|tostring),(.quota//0|tostring),(.used//0|tostring),(.status//"active")] | join("|")' "$f" 2>/dev/null ;;
+      trojan) jq -r '(.trojan//[])[] | [.user//"",.password//"",.expiry//"",(.limit_ip//0|tostring),(.quota//0|tostring),(.used//0|tostring),(.status//"active")] | join("|")' "$f" 2>/dev/null ;;
+    esac
+  else
+    python3 - "$f" "$p" <<'PYPY' 2>/dev/null
+import json, sys
+d = json.load(open(sys.argv[1])); p = sys.argv[2]
+for a in d.get(p) or []:
+    if p == "ssh":
+        row = [a.get("user",""), a.get("password",""), a.get("expiry",""), str(a.get("limit",0) or 0), a.get("status","active")]
+    elif p == "trojan":
+        row = [a.get("user",""), a.get("password",""), a.get("expiry",""), str(a.get("limit_ip",0) or 0), str(a.get("quota",0) or 0), str(a.get("used",0) or 0), a.get("status","active")]
+    else:
+        row = [a.get("user",""), a.get("uuid",""), a.get("expiry",""), str(a.get("limit_ip",0) or 0), str(a.get("quota",0) or 0), str(a.get("used",0) or 0), a.get("status","active")]
+    print("|".join(row))
+PYPY
+  fi
+}
+# Tulis array akun dari JSON ke db/*.txt tanpa duplikat (user yang sudah ada tetap dipertahankan).
+_json_to_db() { # $1=file json $2=proto $3=db target
+  local f="$1" p="$2" db="$3" tmp line u added=0
+  tmp=$(mktemp)
+  # baris lama yang user-nya tidak ada di JSON ikut dipertahankan
+  [ -f "$db" ] && cp -f "$db" "$tmp" 2>/dev/null || : > "$tmp"
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    u="${line%%|*}"
+    [ -z "$u" ] && continue
+    # buang baris lama dengan user sama lalu tambah baris JSON (upgrade data)
+    grep -v "^${u}|" "$tmp" > "${tmp}.n" 2>/dev/null || : > "${tmp}.n"
+    printf '%s\n' "$line" >> "${tmp}.n"
+    mv -f "${tmp}.n" "$tmp"
+    added=$((added+1))
+  done < <(_json_rows "$f" "$p")
+  mkdir -p "$(dirname "$db")" 2>/dev/null || true
+  cp -f "$tmp" "$db" 2>/dev/null || true
+  rm -f "$tmp" "${tmp}.n" 2>/dev/null
+  chmod 600 "$db" 2>/dev/null || true
+  echo "$added"
+}
+
+# Restore penuh dari JSON: db + user Linux + client Xray. Aman diulang (idempotent).
+_restore_from_json() { # $1=file json
+  local f="$1" p tdb ok=1 bin out
+  local tmpd
+  tmpd=$(mktemp -d)
+  # 1) db/*.txt (tambah akun baru, baris lama yang user-nya tak ada tetap dipertahankan)
+  for p in ssh vmess vless trojan; do
+    tdb="$tmpd/etc/mytunnel/db/$p.txt"
+    mkdir -p "$(dirname "$tdb")" 2>/dev/null || true
+    _json_to_db "$f" "$p" "$tdb" >/dev/null 2>&1 || true
+    if [ -s "$tdb" ]; then
+      mkdir -p "$ETC/db" 2>/dev/null || true
+      cp -f "$tdb" "$ETC/db/$p.txt" 2>/dev/null || true
+      chmod 600 "$ETC/db/$p.txt" 2>/dev/null || true
+    fi
+  done
+  # 2) user Linux SSH (pakai fungsi yang sama dengan restore arsip)
+  _restore_ssh "$tmpd"
+  # 3) client Xray dari db hasil tulis (jika mudah)
+  _xray_sync "$tmpd"
+  # 4) validasi config lalu restart
+  local out
+  if [ -x "$TAR_ROOT/usr/local/bin/xray" ]; then bin="$TAR_ROOT/usr/local/bin/xray"; else bin=$(command -v xray || echo ""); fi
+  if [ -n "$bin" ]; then out=$("$bin" run -test -config "$XRAY_CFG" 2>&1) || ok=0; fi
+  if [ "$ok" -eq 0 ] && [ -n "${out:-}" ]; then
+    echo -e "${RED}Validasi Xray gagal setelah restore JSON:${RESET}"; printf '%s\n' "$out" | head -10
+  fi
+  if [ -z "$BASE" ]; then _do_restart; fi
+  echo -e "${GREEN}Restore akun dari JSON selesai.${RESET}"
+  echo -e "${BLUE}┌─ Ringkasan JSON ─────────────────────────────────────────┐${RESET}"
+  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "SSH    : $(_count_db "$ETC/db/ssh.txt") akun (${RESTORE_SUM_SSH_OK:-0} dibuat, ${RESTORE_SUM_SSH_SKIP:-0} skip, ${RESTORE_SUM_SSH_FAIL:-0} gagal)"
+  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "VMess  : $(_count_db "$ETC/db/vmess.txt") akun"
+  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "VLess  : $(_count_db "$ETC/db/vless.txt") akun"
+  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "Trojan : $(_count_db "$ETC/db/trojan.txt") akun"
+  echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
+  [ -z "$BASE" ] && _show_status
+  declare -f fh_log >/dev/null 2>&1 && fh_log "restore json $(basename "$f")" || true
+  rm -rf "$tmpd" 2>/dev/null || true
+  return "$ok"
+}
+
+# Menu restore JSON: sumber lokal, URL, atau unduh dari bot Telegram (getUpdates).
+_restore_json_menu() {
+  local src=""
+  echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
+  center_in_box "Restore Akun dari JSON" 2>/dev/null || true
+  echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
+  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) File JSON lokal"
+  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) URL JSON"
+  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) Ambil JSON terakhir dari bot Telegram"
+  echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
+  local c inp
+  read -rp " Pilih [1-3]: " c 2>/dev/null || return
+  case "$c" in
+    1)
+      read -rp " Path file JSON: " inp 2>/dev/null || return
+      [ -f "$inp" ] && src="$inp" || { echo -e "${RED}File tidak ada${RESET}"; pause; return; }
+      ;;
+    2)
+      read -rp " URL JSON: " inp 2>/dev/null || return
+      case "$inp" in http://*|https://*) ;; *) echo -e "${RED}URL harus http/https${RESET}"; pause; return ;; esac
+      src="$REAL_BACKUP_DIR/mytunnel-json-url-$(date +%Y%m%d-%H%M%S).json"
+      mkdir -p "$REAL_BACKUP_DIR" 2>/dev/null || true
+      curl -fsSL -m 120 -o "$src" "$inp" 2>/dev/null || wget -q -T 60 -O "$src" "$inp" 2>/dev/null || { echo -e "${RED}Unduh gagal${RESET}"; pause; return; }
+      ;;
+    3)
+      local token admin upd file_id url
+      _bot_conf token admin
+      { [ -z "$token" ] || [ -z "$admin" ]; } && { echo -e "${YELLOW}Bot token/admin tidak ada di config${RESET}"; pause; return; }
+      echo -e "${DIM}Mencari dokumen JSON terakhir dari bot...${RESET}"
+      upd=$(curl -s -m 20 "https://api.telegram.org/bot${token}/getUpdates?limit=100" 2>/dev/null)
+      if command -v jq >/dev/null 2>&1; then
+        file_id=$(printf '%s' "$upd" | jq -r '[.result[]?.message.document? | select(.file_name|test("\\.json$"))] | last | .file_id // empty' 2>/dev/null)
+      else
+        file_id=$(printf '%s' "$upd" | grep -o '"file_id":"[^"]*"' | tail -1 | cut -d'"' -f4)
+      fi
+      [ -z "$file_id" ] && { echo -e "${YELLOW}Tidak ada dokumen .json di update bot.${RESET}"; pause; return; }
+      url=$(curl -s -m 20 "https://api.telegram.org/bot${token}/getFile?file_id=${file_id}" 2>/dev/null | sed -n 's/.*"file_path":"\([^"]*\)".*/\1/p')
+      [ -z "$url" ] && { echo -e "${RED}getFile gagal${RESET}"; pause; return; }
+      src="$REAL_BACKUP_DIR/mytunnel-json-tg-$(date +%Y%m%d-%H%M%S).json"
+      mkdir -p "$REAL_BACKUP_DIR" 2>/dev/null || true
+      curl -fsSL -m 120 -o "$src" "https://api.telegram.org/file/bot${token}/${url}" 2>/dev/null || { echo -e "${RED}Unduh file dari Telegram gagal${RESET}"; pause; return; }
+      ;;
+    *) return ;;
+  esac
+  [ -s "$src" ] || { echo -e "${RED}File kosong${RESET}"; pause; return; }
+  if ! _json_valid "$src"; then
+    echo -e "${RED}JSON tidak valid atau tidak berisi array akun. Batal.${RESET}"; pause; return
+  fi
+  echo -e "${GREEN}JSON valid: $(basename "$src") ($(du -h "$src" | awk '{print $1}'))${RESET}"
+  _confirm " Restore akun dari JSON ini? (db & user ditimpa/ditambah)" || { echo "Batal"; pause; return; }
+  _restore_from_json "$src"
+  pause
+}
+
+# ---------- backup ----------
 do_backup() {
   mkdir -p "$REAL_BACKUP_DIR" 2>/dev/null || true
-  # /root default 700 membuat folder backup tak terlihat oleh SFTP client
-  # (Termius dkk.) bila sesi tak chroot ke root. 755 di dir cukup aman: file
-  # spesifik di dalamnya tetap 644/600, data di /root lain tak terbaca.
+  # /root default 700 membuat folder backup tak terlihat SFTP client (Termius dkk.)
   [ -d /root/backup ] && chmod 755 /root 2>/dev/null || true
-  chmod 755 "$REAL_BACKUP_DIR" 2>/dev/null || true
-  local ts arch
+  chmod 700 "$REAL_BACKUP_DIR" 2>/dev/null || true
+  local ts arch tmp json
   ts=$(date +%Y%m%d-%H%M%S 2>/dev/null)
   echo -e "${DIM}Membuat backup...${RESET}"
   _backup_items
+  tmp=$(mktemp -d)
   arch="$REAL_BACKUP_DIR/mytunnel-$ts.zip"
   if ! _zip_create "$arch" "${BACKUP_ITEMS[@]}" 2>/dev/null; then
-    # fallback kalau python3 gagal/absen: tetap rela pakai tar.gz (kompatibel restore)
+    # fallback kalau python3 absen/gagal: tar.gz (restore tetap kompatibel)
     rm -f "$arch" 2>/dev/null
     arch="$REAL_BACKUP_DIR/mytunnel-$ts.tar.gz"
     tar -czf "$arch" -C "$TAR_ROOT" "${BACKUP_ITEMS[@]}" 2>/dev/null || true
   fi
+  _write_manifest "$arch" "$tmp"
+  rm -rf "$tmp" 2>/dev/null || true
+  # export akun ke JSON (portabel: tanpa sertifikat, bisa dipulihkan di VPS lain)
+  json=$(export_accounts_json)
   if [ -s "$arch" ]; then
-    chmod 644 "$arch" 2>/dev/null || true
+    # 600: arsip memuat password plaintext, UUID, dan private key TLS
+    chmod 600 "$arch" 2>/dev/null || true
     echo -e "${GREEN}Backup dibuat: $arch${RESET}"
-    ls -lh "$arch" 2>&1 | sed 's/^/  /'
-    fh_log "backup $arch"; ah_notify_admin "Backup berhasil dibuat: $(basename "$arch")"
-    # keep 7 terbaru (.zip + .tar.gz)
+    ls -lh "$arch" ${json:+"$json"} 2>&1 | sed 's/^/  /'
+    declare -f fh_log >/dev/null 2>&1 && fh_log "backup $arch $json" || true
+    # kirim file ke Telegram (zip + json) lalu satu pesan ringkasan
+    _kirim_dokumen "$arch" "$(basename "$arch")"
+    [ -s "$json" ] && _kirim_dokumen "$json" "$(basename "$json")"
+    local brand domain ssh_n vm_n vl_n tr_n tot
+    brand=$(cat "$ETC/config/brand.txt" 2>/dev/null | tr -d '\r\n'); [ -z "$brand" ] && brand="MyTunnel"
+    domain=$(cat "$ETC/config/domain.txt" 2>/dev/null | tr -d ' \r\n'); [ -z "$domain" ] && domain="-"
+    ssh_n=$(_count_db "$ETC/db/ssh.txt"); vm_n=$(_count_db "$ETC/db/vmess.txt")
+    vl_n=$(_count_db "$ETC/db/vless.txt"); tr_n=$(_count_db "$ETC/db/trojan.txt")
+    tot=$((ssh_n + vm_n + vl_n + tr_n))
+    _kirim_telegram "BACKUP OTOMATIS
+File : $(basename "$arch")${json:+
+JSON : $(basename "$json")}
+Total : $tot akun
+SSH : $ssh_n
+VMESS : $vm_n
+VLESS : $vl_n
+TROJAN : $tr_n
+Brand : $brand
+Domain : $domain
+Tanggal : $(date '+%d-%m-%Y %H:%M:%S WIB' 2>/dev/null)"
+    # simpan 7 terbaru
     local cnt
     cnt=$(_backup_list | wc -l)
     if [ "$cnt" -gt 7 ]; then
-      echo -e "${DIM}Hapus backup lama (simpan 7)...${RESET}"
-      if fh_need_confirm " Hapus backup lama?"; then
+      echo -e "${DIM}Ada $cnt backup. Simpan 7 terbaru?${RESET}"
+      if _confirm " Hapus backup lama?"; then
         _backup_list | tail -n +8 | while read -r f; do rm -f "$f" 2>/dev/null && echo "  hapus $f"; done
       fi
     fi
@@ -14408,12 +14832,32 @@ do_backup() {
   pause
 }
 
-# Daftar arsip backup (.zip + .tar.gz), diurut terbaru.
+# Daftar arsip backup (.zip + .tar.gz), terbaru dulu
 _backup_list() { ls -1t "$REAL_BACKUP_DIR"/mytunnel-*.zip "$REAL_BACKUP_DIR"/mytunnel-*.tar.gz 2>/dev/null; }
 
-# Ekstrak arsip ke dest. zip -> python3 zipfile (stdlib blokir path traversal),
-# tar.gz -> tar. Exit non-nul kalau gagal atau arsip kosong.
-_do_extract() { # $1=arsip  $2=dest
+# ---------- validasi & ekstrak ----------
+# Cek integritas arsip SEBELUM restore. 0 = valid.
+_arsip_valid() { # $1=arsip
+  local f="$1"
+  [ -s "$f" ] || return 1
+  case "$f" in
+    *.zip)
+      if command -v unzip >/dev/null 2>&1; then unzip -t "$f" >/dev/null 2>&1 && return 0; fi
+      python3 - "$f" <<'PYPY' 2>/dev/null
+import sys, zipfile
+try:
+    with zipfile.ZipFile(sys.argv[1]) as z:
+        sys.exit(0 if (z.testzip() is None and z.infolist()) else 1)
+except Exception:
+    sys.exit(1)
+PYPY
+      ;;
+    *) tar -tzf "$f" >/dev/null 2>&1 ;;
+  esac
+}
+
+# Ekstrak arsip ke dest. zip -> python3 zipfile, tar.gz -> tar.
+_do_extract() { # $1=arsip $2=dest
   local f="$1" dest="$2"
   case "$f" in
     *.zip)
@@ -14433,7 +14877,7 @@ do_list_backup() {
   local files
   files=$(_backup_list)
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
-  center_in_box "Daftar Backup"
+  center_in_box "Daftar Backup" 2>/dev/null || true
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
   if [ ! -d "$REAL_BACKUP_DIR" ] || [ -z "$files" ]; then
     printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "(belum ada backup)"
@@ -14446,27 +14890,183 @@ do_list_backup() {
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
 }
 
-do_restore() {
-  do_list_backup
-  local files n sel target
-  files=$(_backup_list)
-  [ -z "$files" ] && { echo -e "${YELLOW}Tidak ada backup${RESET}"; pause; return; }
-  n=$(echo "$files" | wc -l)
-  echo -e " Pilih 1-$n atau kosongkan batal"
-  read -rp " Nomor: " sel 2>/dev/null || return
-  [ -z "$sel" ] && { echo "Batal"; pause; return; }
-  [[ "$sel" =~ ^[0-9]+$ ]] || { echo -e "${RED}Tidak valid${RESET}"; pause; return; }
-  target=$(echo "$files" | sed -n "${sel}p" 2>/dev/null)
-  [ -z "$target" ] || [ ! -f "$target" ] && { echo -e "${RED}Tidak ditemukan${RESET}"; pause; return; }
-  echo -e "${YELLOW}Restore akan menimpa config sekarang!${RESET}"
-  if ! fh_need_confirm " Lanjut restore $(basename "$target")?"; then echo "Batal"; pause; return; fi
-  # backup current before restore: ikutkan xray + nginx conf (selaras dengan do_backup)
-  local pre_arch
-  pre_arch="$REAL_BACKUP_DIR/mytunnel-pre-restore-$(date +%Y%m%d-%H%M%S 2>/dev/null).zip"
+# ---------- restore akun SSH dari db ----------
+# Buat user sistem sesuai cara ssh_helpers.sh: useradd -m -s /bin/false -e <exp+1>,
+# chpasswd dari kolom password, chage -E <exp>, lock bila status != active.
+# JANGAN sentuh /etc/passwd & /etc/shadow secara langsung; hanya lewat useradd/chpasswd/usermod.
+_restore_ssh() { # $1=dir hasil ekstrak
+  local db="$1/etc/mytunnel/db/ssh.txt"
+  local ok=0 fail=0 skip=0 total=0 user pass exp limit status sys_exp
+  RESTORE_SUM_SSH_OK=0; RESTORE_SUM_SSH_FAIL=0; RESTORE_SUM_SSH_SKIP=0
+  if [ ! -f "$db" ]; then
+    echo -e "${YELLOW}db/ssh.txt tidak ada di arsip, lewati restore SSH.${RESET}"; return 0
+  fi
+  grep -qx "/bin/false" /etc/shells 2>/dev/null || echo "/bin/false" >> /etc/shells 2>/dev/null || true
+  while IFS='|' read -r user pass exp limit status || [ -n "$user" ]; do
+    [ -z "$user" ] && continue
+    case "$user" in \#*) continue ;; esac
+    total=$((total + 1))
+    # akun sistem bawaan image (Tencent/Debian) tidak boleh dibuat/diubah
+    case "$user" in debian|lighthouse|ubuntu|admin|root) echo "  skip $user (akun sistem)"; skip=$((skip+1)); continue ;; esac
+    [ -z "$exp" ] && exp="2099-01-01"
+    [ -z "$status" ] && status="active"
+    if _sys_user_exists "$user"; then
+      # sudah ada: hanya sinkronkan masa berlaku + status, jangan ganti password
+      chage -E "$exp" "$user" 2>/dev/null || usermod -e "$exp" "$user" 2>/dev/null || true
+      if [ "$status" != "active" ]; then usermod -L "$user" 2>/dev/null || true; else usermod -U "$user" 2>/dev/null || true; fi
+      echo "  skip $user (sudah ada, expiry disinkronkan)"
+      skip=$((skip+1)); continue
+    fi
+    sys_exp=$(date -d "$exp +1 day" +%Y-%m-%d 2>/dev/null || echo "$exp")
+    # -m bukan -M: dropbear chdir ke home setelah auth; home tak ada -> koneksi putus
+    if ! useradd -m -s /bin/false -e "$sys_exp" "$user" 2>/dev/null; then
+      echo -e "  ${RED}gagal useradd $user${RESET}"; fail=$((fail+1)); continue
+    fi
+    if ! printf '%s:%s\n' "$user" "${pass:-}" | chpasswd 2>/dev/null; then
+      echo -e "  ${RED}gagal chpasswd $user${RESET}"; userdel -r "$user" 2>/dev/null || userdel "$user" 2>/dev/null || true
+      fail=$((fail+1)); continue
+    fi
+    chage -E "$exp" "$user" 2>/dev/null || usermod -e "$exp" "$user" 2>/dev/null || true
+    [ "$status" != "active" ] && usermod -L "$user" 2>/dev/null || true
+    echo -e "  ${GREEN}ok $user (exp $exp, limit ${limit:-0}, $status)${RESET}"
+    ok=$((ok+1))
+  done < "$db"
+  RESTORE_SUM_SSH_OK=$ok; RESTORE_SUM_SSH_FAIL=$fail; RESTORE_SUM_SSH_SKIP=$skip
+  echo -e "${BLUE}SSH: $ok dibuat, $skip dilewati, $fail gagal (total $total)${RESET}"
+}
+
+# ---------- sinkron config Xray dengan db ----------
+# Untuk setiap akun di db/*.txt, pastikan client ada di semua inbound protokolnya.
+# xray_add_client sudah idempotent (deteksi email <user>-<proto>@tunnel), jadi aman diulang.
+_xray_sync() { # $1=dir hasil ekstrak
+  local dir="$1" p u id st db
+  if ! declare -f xray_add_client >/dev/null 2>&1; then
+    echo -e "${YELLOW}xray_helpers tidak tersedia, config.json dipakai apa adanya.${RESET}"; return 0
+  fi
+  [ -f "$XRAY_CFG" ] || { echo -e "${YELLOW}config.json tidak ada, lewati sync Xray.${RESET}"; return 0; }
+  for p in vmess vless trojan; do
+    db="$dir/etc/mytunnel/db/$p.txt"
+    [ -f "$db" ] || continue
+    while IFS='|' read -r u id exp f4 f5 f6 st || [ -n "$u" ]; do
+      [ -z "$u" ] && continue
+      case "$u" in \#*) continue ;; esac
+      [ -z "$id" ] && continue
+      # akun non-active: jangan dimasukkan ke config (expired/locked)
+      [ -n "$st" ] && [ "$st" != "active" ] && continue
+      xray_add_client "$p" "$id" "$u" >/dev/null 2>&1 || echo "  (gagal sync $p/$u)"
+    done < "$db"
+  done
+}
+
+# ---------- domain / IP berubah ----------
+# Bandingkan domain di arsip dengan domain aktif. Tawarkan pakai lama atau pindah domain.
+_domain_migrate() { # $1=dir hasil ekstrak
+  local dir="$1" d_saved d_now ans cfg_conf="$TAR_ROOT/etc/nginx/conf.d/mytunnel.conf"
+  d_saved=$(cat "$dir/etc/mytunnel/config/domain.txt" 2>/dev/null | tr -d ' \r\n')
+  d_now=$(cat "$ETC/config/domain.txt" 2>/dev/null | tr -d ' \r\n')
+  [ -z "$d_saved" ] && return 0
+  [ "$d_saved" = "$d_now" ] && return 0
+  echo -e "${YELLOW}Domain berbeda: arsip=$d_saved  sekarang=${d_now:-<kosong>}${RESET}"
+  echo " (a) Pakai domain lama ($d_saved) - update A record ke IP $(_ip_now)"
+  echo " (b) Pakai domain baru (${d_now:-<kosong>}) - reissue sertifikat"
+  read -rp " Pilih [a/b]: " ans 2>/dev/null || ans=a
+  [ -z "$ans" ] && ans=a
+  case "$ans" in
+    b|B)
+      # ganti domain di nginx + config xray + stunnel
+      [ -f "$cfg_conf" ] && sed -i "s/$d_saved/${d_now}/g" "$cfg_conf" 2>/dev/null || true
+      [ -f "$XRAY_CFG" ] && sed -i "s/$d_saved/${d_now}/g" "$XRAY_CFG" 2>/dev/null || true
+      if [ -d "$TAR_ROOT/etc/stunnel" ]; then
+        grep -rl "$d_saved" "$TAR_ROOT/etc/stunnel" 2>/dev/null | while read -r sf; do
+          sed -i "s/$d_saved/${d_now}/g" "$sf" 2>/dev/null || true
+        done
+      fi
+      # sertifikat lama TIDAK dipakai kalau domain berubah: reissue via acme.sh
+      local cert_sh="$ETC/setup/cert.sh"
+      [ -x "$cert_sh" ] || cert_sh="$ETC/features/domain.sh"
+      if [ -x "$cert_sh" ]; then
+        echo -e "${DIM}Reissue sertifikat $d_now...${RESET}"
+        bash "$cert_sh" "$d_now" >/dev/null 2>&1 || true
+      else
+        echo -e "${YELLOW}setup/cert.sh tak ada. Reissue manual: acme.sh --issue -d $d_now ...${RESET}"
+      fi
+      ;;
+    *)
+      echo -e "${DIM}Pakai domain lama $d_saved. Pastikan A record $d_saved -> $(_ip_now)${RESET}"
+      echo "$d_saved" > "$ETC/config/domain.txt" 2>/dev/null || true
+      ;;
+  esac
+}
+
+# ---------- terapkan hasil ekstrak ke sistem ----------
+# Idempotent: hanya menyalin yang ada di arsip, db ditaruh sebelum folder lain.
+_apply_files() { # $1=dir hasil ekstrak
+  local dir="$1" f d
+  # db dulu (sumber kebenaran akun)
+  if [ -d "$dir/etc/mytunnel/db" ]; then
+    mkdir -p "$ETC/db"
+    for f in ssh.txt vmess.txt vless.txt trojan.txt; do
+      [ -f "$dir/etc/mytunnel/db/$f" ] && cp -f "$dir/etc/mytunnel/db/$f" "$ETC/db/$f" 2>/dev/null || true
+    done
+    chmod 600 "$ETC/db"/*.txt 2>/dev/null || true
+  fi
+  [ -d "$dir/etc/mytunnel" ] && cp -a "$dir/etc/mytunnel/." "$ETC/" 2>/dev/null || true
+  chmod 600 "$ETC/db"/*.txt 2>/dev/null || true
+  [ -f "$dir/usr/local/etc/xray/config.json" ] && cp -f "$dir/usr/local/etc/xray/config.json" "$XRAY_CFG" 2>/dev/null || true
+  for d in var/lib/mytunnel etc/zivpn etc/stunnel etc/openvpn opt/login-report; do
+    [ -d "$dir/$d" ] || continue
+    mkdir -p "/$d" 2>/dev/null || true
+    cp -a "$dir/$d/." "/$d/" 2>/dev/null || true
+  done
+  [ -f "$dir/etc/ssh/sshd_config" ] && cp -f "$dir/etc/ssh/sshd_config" "$TAR_ROOT/etc/ssh/sshd_config" 2>/dev/null || true
+  [ -f "$dir/etc/default/dropbear" ] && cp -f "$dir/etc/default/dropbear" "$TAR_ROOT/etc/default/dropbear" 2>/dev/null || true
+  if [ -d "$dir/etc/dropbear" ]; then
+    mkdir -p "$TAR_ROOT/etc/dropbear" 2>/dev/null || true
+    cp -a "$dir/etc/dropbear/." "$TAR_ROOT/etc/dropbear/" 2>/dev/null || true
+    chmod 600 "$TAR_ROOT/etc/dropbear"/*_host_key 2>/dev/null || true
+  fi
+  # crontab root (termasuk job acme.sh + reload mytunnel)
+  [ -s "$dir/root/crontab.txt" ] && crontab "$dir/root/crontab.txt" 2>/dev/null || true
+  [ -d "$dir/root/.acme.sh" ] && cp -a "$dir/root/.acme.sh/." "$TAR_ROOT/root/.acme.sh/" 2>/dev/null || true
+  # python zipfile.extractall() TIDAK memulihkan mode file -> semua .sh jadi 644 dan
+  # menu gagal "Permission denied". Kembalikan bit eksekusi untuk skrip mytunnel.
+  find "$ETC" -name '*.sh' -type f -exec chmod +x {} + 2>/dev/null || true
+  chmod +x "$TAR_ROOT/usr/local/bin/menu" 2>/dev/null || true
+}
+
+# ---------- restart + status layanan ----------
+_do_restart() {
+  local s
+  systemctl daemon-reload 2>/dev/null || true
+  for s in nginx xray ssh dropbear stunnel4 zivpn cron; do
+    systemctl restart "$s" 2>/dev/null && continue
+    # nama unit varian mytunnel (stunnel/udpgw/ohp) sebagai cadangan
+    case "$s" in
+      stunnel4) systemctl restart mytunnel-stunnel 2>/dev/null || true ;;
+    esac
+  done
+  systemctl restart sshd 2>/dev/null || true
+}
+# Tampilkan is-active semua layanan inti
+_show_status() {
+  local s act
+  for s in nginx xray ssh dropbear stunnel4 mytunnel-stunnel zivpn cron; do
+    systemctl list-unit-files "$s.service" >/dev/null 2>&1 || continue
+    act=$(systemctl is-active "$s" 2>/dev/null || true)
+    if [ "$act" = "active" ]; then echo -e "  ${GREEN}[aktif]${RESET} $s"
+    else echo -e "  ${RED}[$act]${RESET} $s"; fi
+  done
+}
+
+# ---------- alur restore inti (dipakai do_restore & _restore_from_url) ----------
+# $1=arsip. Wajib sudah lolos _arsip_valid.
+_restore_apply() { # $1=arsip
+  local target="$1" tmp ok=1 had_bg=0 pre_arch="" pre_items=() err
+  # 1) snapshot pra-restore (untuk rollback)
   mkdir -p "$REAL_BACKUP_DIR" 2>/dev/null || true
-  local pre_items=()
+  pre_arch="$REAL_BACKUP_DIR/mytunnel-pre-restore-$(date +%Y%m%d-%H%M%S 2>/dev/null).zip"
   [ -d "$ETC" ] && pre_items+=("etc/mytunnel")
-  [ -f "$XRAY_CFG" ] && pre_items+=("${XRAY_CFG#"$TAR_ROOT"}")
+  [ -f "$XRAY_CFG" ] && pre_items+=("${XRAY_CFG#"${TAR_ROOT}"}")
   [ -f "$TAR_ROOT/etc/nginx/conf.d/mytunnel.conf" ] && pre_items+=("etc/nginx/conf.d/mytunnel.conf")
   [ ${#pre_items[@]} -eq 0 ] && pre_items+=("etc/mytunnel")
   if ! _zip_create "$pre_arch" "${pre_items[@]}" 2>/dev/null; then
@@ -14475,105 +15075,180 @@ do_restore() {
     tar -czf "$pre_arch" -C "$TAR_ROOT" "${pre_items[@]}" 2>/dev/null || true
   fi
   chmod 600 "$pre_arch" 2>/dev/null || true
-  # Guard: tar ke TAR_ROOT bisa gagal kalau $ETC belum ada (mode test kosong).
-  # Hapus artefak nol byte supaya tidak tampil sebagai backup valid.
-  [ -s "$pre_arch" ] || { rm -f "$pre_arch" 2>/dev/null || true; pre_arch=""; }
-  [ -n "$pre_arch" ] && echo -e "${DIM}Backup sebelum restore: $pre_arch${RESET}"
-  # extract — exit code harus ditangkap (jangan dibuang lewat pipe)
-  echo -e "${DIM}Ekstrak $target...${RESET}"
-  local ok=1 tar_err had_bg=0
-  # brand txt/canon bisa chattr +i (brand permanen) -> ekstrak gagal "File exists".
-  # Buka kunci sementara lewat brand_guard kalau tersedia, kunci lagi setelahnya.
-  if [ -f "$ETC/lib/brand_guard.sh" ]; then . "$ETC/lib/brand_guard.sh" 2>/dev/null || true; fi
+  [ -s "$pre_arch" ] || { rm -f "$pre_arch" 2>/dev/null; pre_arch=""; }
+  [ -n "$pre_arch" ] && echo -e "${DIM}Snapshot pra-restore: $(basename "$pre_arch")${RESET}"
+
+  # 2) ekstrak ke tmp (tidak menyentuh sistem sampai valid)
+  tmp=$(mktemp -d)
+  echo -e "${DIM}Ekstrak $(basename "$target")...${RESET}"
+  # brand.txt bisa chattr +i: buka kunci sementara
+  [ -f "$ETC/lib/brand_guard.sh" ] && . "$ETC/lib/brand_guard.sh" 2>/dev/null || true
   if command -v bg_unlock_file >/dev/null 2>&1; then
     bg_unlock_file "$ETC/config/brand.txt" 2>/dev/null || true
     bg_unlock_file "$ETC/config/.brand.canon" 2>/dev/null || true
     had_bg=1
   fi
-  tar_err=$(_do_extract "$target" "$TAR_ROOT" 2>&1) || ok=0
-  [ -n "$tar_err" ] && printf '%s\n' "$tar_err" | head -n 20
-  # brand sudah dibuka kuncinya di atas -> tutup lagi (biar tetap permanen)
-  if [ "$had_bg" = "1" ] && command -v bg_enforce >/dev/null 2>&1; then bg_enforce >/dev/null 2>&1 || true; fi
+  err=$(_do_extract "$target" "$tmp" 2>&1) || ok=0
+  [ -n "$err" ] && printf '%s\n' "$err" | head -n 20
+  [ "$had_bg" = "1" ] && command -v bg_enforce >/dev/null 2>&1 && bg_enforce >/dev/null 2>&1 || true
   if [ "$ok" -eq 0 ]; then
-    echo -e "${RED}Gagal ekstrak, rollback...${RESET}"
-    if [ -s "$pre_arch" ]; then
-      # unlock lagi: rollback juga menimpa brand.txt yang chattr +i
-      if command -v bg_unlock_file >/dev/null 2>&1; then
-        bg_unlock_file "$ETC/config/brand.txt" 2>/dev/null || true
-        bg_unlock_file "$ETC/config/.brand.canon" 2>/dev/null || true
-      fi
-      _do_extract "$pre_arch" "$TAR_ROOT" >/dev/null 2>&1 || true
-      command -v bg_enforce >/dev/null 2>&1 && bg_enforce >/dev/null 2>&1 || true
-    fi
-    pause; return
+    echo -e "${RED}Gagal ekstrak. Sistem tidak diubah.${RESET}"
+    rm -rf "$tmp" 2>/dev/null; return 1
   fi
-  # validate — exit code ALIH teknologi ditangkap, jangan dibuang lewat pipe
+
+  # 3) terapkan file + migrasi domain + akun
+  _apply_files "$tmp"
+  _domain_migrate "$tmp"
+  _restore_ssh "$tmp"
+  _xray_sync "$tmp"
+
+  # 4) validasi config SEBELUM restart
   echo -e "${DIM}Validasi config...${RESET}"
-  local valid=1 _o
-  if command -v xray >/dev/null 2>&1 || [ -x "${BASE}/usr/local/bin/xray" ]; then
-    local bin="xray"; [ -x "${BASE}/usr/local/bin/xray" ] && bin="${BASE}/usr/local/bin/xray"
-    _o=$("$bin" run -test -config "$XRAY_CFG" 2>&1) || valid=0
-    printf '%s\n' "$_o" | head -n 20
+  local valid=1 out bin
+  if [ -x "$TAR_ROOT/usr/local/bin/xray" ]; then bin="$TAR_ROOT/usr/local/bin/xray"; else bin=$(command -v xray || echo ""); fi
+  if [ -n "$bin" ]; then
+    out=$("$bin" run -test -config "$XRAY_CFG" 2>&1) || valid=0
+    printf '%s\n' "$out" | head -n 15
+  elif command -v jq >/dev/null 2>&1; then
+    jq . "$XRAY_CFG" >/dev/null 2>&1 || valid=0
   else
-    if command -v jq >/dev/null 2>&1; then jq . "$XRAY_CFG" >/dev/null 2>&1 || valid=0; else python3 -m json.tool "$XRAY_CFG" >/dev/null 2>&1 || valid=0; fi
+    python3 -m json.tool "$XRAY_CFG" >/dev/null 2>&1 || valid=0
   fi
-  if [ -n "$BASE" ]; then
-    # also try nginx -t if test mode has nginx conf
-    if [ -f "${BASE}/etc/nginx/nginx.conf" ] && command -v nginx >/dev/null 2>&1; then nginx -t -c "${BASE}/etc/nginx/nginx.conf" 2>&1 | head -n 10 || true; fi
-  else
-    _o=$(nginx -t 2>&1) || valid=0
-    printf '%s\n' "$_o" | head -n 10
+  if [ -z "$BASE" ] && command -v nginx >/dev/null 2>&1; then
+    out=$(nginx -t 2>&1) || valid=0
+    printf '%s\n' "$out" | head -n 10
   fi
+
+  # 5) gagal validasi -> rollback snapshot
   if [ "$valid" -eq 0 ]; then
     echo -e "${RED}Validasi gagal, rollback...${RESET}"
     if [ -s "$pre_arch" ]; then
-      # brand mungkin sudah dikunci lagi bg_enforce -> buka dulu sebelum menimpa
-      if command -v bg_unlock_file >/dev/null 2>&1; then
-        bg_unlock_file "$ETC/config/brand.txt" 2>/dev/null || true
-        bg_unlock_file "$ETC/config/.brand.canon" 2>/dev/null || true
-      fi
-      tar -xzf "$pre_arch" -C "$TAR_ROOT" 2>/dev/null || true
+      command -v bg_unlock_file >/dev/null 2>&1 && bg_unlock_file "$ETC/config/brand.txt" 2>/dev/null || true
+      _do_extract "$pre_arch" "$TAR_ROOT" >/dev/null 2>&1 || true
       command -v bg_enforce >/dev/null 2>&1 && bg_enforce >/dev/null 2>&1 || true
+      echo -e "${YELLOW}Rollback selesai. Periksa log.${RESET}"
     fi
-    pause; return
+    rm -rf "$tmp" 2>/dev/null; return 1
   fi
-  # restart
-  if [ -z "$BASE" ]; then
-    systemctl restart xray 2>/dev/null || service xray restart 2>/dev/null || true
-    systemctl reload nginx 2>/dev/null || nginx -s reload 2>/dev/null || true
-    systemctl restart cron 2>/dev/null || true
+
+  # 6) restart + ringkasan
+  if [ -n "$BASE" ]; then
+    echo "[TEST MODE] simulasi restart layanan" | tee -a "$LOG" 2>/dev/null
   else
-    echo "[TEST MODE] simulasi restart xray/nginx" | tee -a "$LOG" 2>/dev/null
+    _do_restart
   fi
+  local ssh_n vm_n vl_n tr_n
+  ssh_n=$(_count_db "$ETC/db/ssh.txt"); vm_n=$(_count_db "$ETC/db/vmess.txt")
+  vl_n=$(_count_db "$ETC/db/vless.txt"); tr_n=$(_count_db "$ETC/db/trojan.txt")
   echo -e "${GREEN}Restore selesai: $(basename "$target")${RESET}"
-  fh_log "restore $target"
+  echo -e "${BLUE}┌─ Ringkasan ──────────────────────────────────────────────┐${RESET}"
+  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "SSH    : $ssh_n akun (${RESTORE_SUM_SSH_OK} dibuat, ${RESTORE_SUM_SSH_SKIP} skip, ${RESTORE_SUM_SSH_FAIL} gagal)"
+  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "VMess  : $vm_n akun"
+  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "VLess  : $vl_n akun"
+  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "Trojan : $tr_n akun"
+  echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
+  [ -z "$BASE" ] && _show_status
+  declare -f fh_log >/dev/null 2>&1 && fh_log "restore $(basename "$target")" || true
+  _kirim_telegram "Restore mytunnel selesai: $(basename "$target")
+SSH=$ssh_n (ok ${RESTORE_SUM_SSH_OK}/skip ${RESTORE_SUM_SSH_SKIP}/fail ${RESTORE_SUM_SSH_FAIL}) VMess=$vm_n VLess=$vl_n Trojan=$tr_n"
+  rm -rf "$tmp" 2>/dev/null || true
+  return 0
+}
+
+do_restore() {
+  do_list_backup
+  local files n sel target
+  files=$(_backup_list)
+  [ -z "$files" ] && { echo -e "${YELLOW}Tidak ada backup${RESET}"; pause; return; }
+  n=$(printf '%s\n' "$files" | wc -l)
+  echo -e " Pilih 1-$n atau kosongkan batal"
+  read -rp " Nomor: " sel 2>/dev/null || return
+  [ -z "$sel" ] && { echo "Batal"; pause; return; }
+  [[ "$sel" =~ ^[0-9]+$ ]] || { echo -e "${RED}Tidak valid${RESET}"; pause; return; }
+  target=$(printf '%s\n' "$files" | sed -n "${sel}p" 2>/dev/null)
+  { [ -z "$target" ] || [ ! -f "$target" ]; } && { echo -e "${RED}Tidak ditemukan${RESET}"; pause; return; }
+  if ! _arsip_valid "$target"; then
+    echo -e "${RED}Arsip rusak/tidak terbaca: $(basename "$target"). Restore dibatalkan.${RESET}"; pause; return
+  fi
+  echo -e "${YELLOW}Restore akan menimpa config & db sekarang!${RESET}"
+  _confirm " Lanjut restore $(basename "$target")?" || { echo "Batal"; pause; return; }
+  _restore_apply "$target"
+  pause
+}
+
+# ---------- restore dari URL (arsip di host lain/Telegram CDN) ----------
+_restore_from_url() {
+  local url out target
+  echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
+  center_in_box "Restore dari URL" 2>/dev/null || true
+  echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
+  read -rp " URL arsip (.zip/.tar.gz): " url 2>/dev/null || return
+  [ -z "$url" ] && return
+  case "$url" in
+    http://*|https://*) ;;
+    *) echo -e "${RED}URL harus http/https${RESET}"; pause; return ;;
+  esac
+  mkdir -p "$REAL_BACKUP_DIR" 2>/dev/null || true
+  case "$url" in
+    *.tar.gz|*.tgz) target="$REAL_BACKUP_DIR/mytunnel-url-$(date +%Y%m%d-%H%M%S).tar.gz" ;;
+    *) target="$REAL_BACKUP_DIR/mytunnel-url-$(date +%Y%m%d-%H%M%S).zip" ;;
+  esac
+  echo -e "${DIM}Unduh...${RESET}"
+  if command -v curl >/dev/null 2>&1; then
+    out=$(curl -fsSL -m 180 -o "$target" "$url" 2>&1) || out="curl gagal"
+  else
+    out=$(wget -q -T 60 -O "$target" "$url" 2>&1) || out="wget gagal"
+  fi
+  [ -s "$target" ] || { echo -e "${RED}Unduh gagal: $out${RESET}"; rm -f "$target"; pause; return; }
+  chmod 600 "$target" 2>/dev/null || true
+  if ! _arsip_valid "$target"; then
+    echo -e "${RED}Arsip tidak valid: $(basename "$target")${RESET}"; rm -f "$target"; pause; return
+  fi
+  echo -e "${GREEN}Arsip valid: $(du -h "$target" | awk '{print $1}')${RESET}"
+  _confirm " Restore dari arsip ini? (config sekarang ditimpa)" || { echo "Batal"; rm -f "$target"; pause; return; }
+  _restore_apply "$target" && rm -f "$target" 2>/dev/null
   pause
 }
 
 main() {
   case "${1:-menu}" in
     backup) do_backup; return ;;
-    restore) do_list_backup; echo ""; do_restore; return ;;
+    restore) do_restore; return ;;
     list) do_list_backup; return ;;
+    url) _restore_from_url; return ;;
+    export-json) export_accounts_json; return ;;
+    restore-json) _restore_json_menu; return ;;
+    restore-json-file) # $2=path json (non-interaktif, dipakai bot/otomasi)
+      [ -n "${2:-}" ] && [ -s "${2:-}" ] || { echo "usage: backup.sh restore-json-file <file.json>" >&2; return 2; }
+      _json_valid "$2" || { echo "JSON tidak valid" >&2; return 2; }
+      _restore_from_json "$2"; return ;;
   esac
   while true; do
     clear 2>/dev/null || printf "\033c"
     echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
-    center_in_box "Backup & Restore"
+    center_in_box "Backup & Restore" 2>/dev/null || true
     echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
     do_list_backup
     echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) Backup sekarang"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) Restore dari backup"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) Kembali"
+    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) Backup sekarang (zip + JSON + kirim bot)"
+    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) Restore dari backup lokal"
+    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) Restore dari URL"
+    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "4.) Restore akun dari JSON"
+    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "5.) Kembali"
     echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
-    read -rp " Pilih [1-3]: " c 2>/dev/null || c=3
-    case "$c" in 1) do_backup ;; 2) do_restore ;; 3) break ;; *) echo -e "${RED}Tidak valid${RESET}"; sleep 1;; esac
+    read -rp " Pilih [1-5]: " c 2>/dev/null || c=5
+    case "$c" in
+      1) do_backup ;;
+      2) do_restore ;;
+      3) _restore_from_url ;;
+      4) _restore_json_menu ;;
+      5) break ;;
+      *) echo -e "${RED}Tidak valid${RESET}"; sleep 1 ;;
+    esac
   done
 }
 
 if [ "${0##*/}" = "backup.sh" ] || [[ "$0" == *"backup.sh" ]]; then main "$@"; fi
-
 __EMBED_EOF__
 chmod 755 "$ETC/features/backup.sh"
 cat > "$ETC/features/domain.sh" << '__EMBED_EOF__'
@@ -18296,6 +18971,7 @@ if ! grep -q "quota.sh" "$CRON_FILE" 2>/dev/null; then echo "* * * * * root $ETC
 if ! grep -q "purge_orphan_xray.sh" "$CRON_FILE" 2>/dev/null; then echo "30 0 * * * root $ETC/cron/purge_orphan_xray.sh 2>/dev/null" >> "$CRON_FILE" 2>/dev/null || true; fi
 if ! grep -q "limitip_xray.sh" "$CRON_FILE" 2>/dev/null; then echo "* * * * * root $ETC/cron/limitip_xray.sh 2>/dev/null" >> "$CRON_FILE" 2>/dev/null || true; fi
 if ! grep -q "bot_notify.sh" "$CRON_FILE" 2>/dev/null; then echo "*/5 * * * * root $ETC/cron/bot_notify.sh 2>/dev/null" >> "$CRON_FILE" 2>/dev/null || true; fi
+if ! grep -q "export_json.sh" "$CRON_FILE" 2>/dev/null; then echo "30 3 * * * root $ETC/cron/export_json.sh 2>/dev/null" >> "$CRON_FILE" 2>/dev/null || true; fi
 chmod 644 "$CRON_FILE" 2>/dev/null || true
 if [ -z "$BASE" ]; then
   mkdir -p /etc/cron.d 2>/dev/null || true
@@ -18310,6 +18986,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 * * * * * root $ETC/cron/quota.sh 2>/dev/null
 * * * * * root $ETC/cron/limitip_xray.sh 2>/dev/null
 */5 * * * * root $ETC/cron/bot_notify.sh 2>/dev/null
+30 3 * * * root $ETC/cron/export_json.sh 2>/dev/null
 CRON_EOF2
   chmod 644 "$REAL_CRON" 2>/dev/null || true
   systemctl restart cron 2>/dev/null || service cron restart 2>/dev/null || true
