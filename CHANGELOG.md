@@ -1,3 +1,61 @@
+## v2026.12.10a — IP online per user via Xray Stats API (fallback access.log)
+
+Sumber IP online pindah dari parsing `access.log` ke **Xray Stats API**
+(`xray api statsonlineiplist`), dengan fallback log yang aman untuk file besar.
+
+**Config Xray** (dibuat installer, juga ditambal oleh `setup/xray.sh`):
+
+```json
+"stats": {},
+"api":   { "tag": "api", "services": ["StatsService"] },
+"policy": { "levels": { "0": { "statsUserUplink": true, "statsUserDownlink": true,
+                               "statsUserOnline": true } } },
+"outbounds": [ { "protocol": "freedom", "tag": "direct" },
+               { "protocol": "blackhole", "tag": "blocked" },
+               { "protocol": "freedom", "tag": "api" } ],
+"routing": { "rules": [ { "type": "field", "inboundTag": ["api"], "outboundTag": "api" } ] }
+```
+
+Sebelumnya `outbound freedom tag "api"` TIDAK ada padahal routing
+`inboundTag api -> outboundTag api` sudah menunjuk ke situ, dan
+`statsUserOnline` belum dinyalakan sehingga `statsonline`/`statsonlineiplist`
+selalu kosong.
+
+**Normalisasi IP** (`lib/online_ips.py`, stdlib `ipaddress`): IPv4-mapped IPv6
+(`::ffff:1.2.3.4`) disamakan dengan IPv4, IPv6 dikelompokkan per `/64` (satu
+perangkat tidak dihitung berkali-kali), loopback (`127.0.0.0/8`, `::1`),
+unspecified, link-local, dan seluruh rentang Cloudflare dibuang.
+
+**Jendela waktu**: `ONLINE_WINDOW` (default 90 detik, batas spec 60-120).
+Entri API difilter lewat `lastSeen`, baris log difilter lewat timestamp.
+
+**Fallback**: `ONLINE_LOG_TAIL_BYTES` (default 256 KiB) — hanya ekor
+`access.log` dibaca, tidak pernah seluruh file. Regex log menerima IPv4
+(`from 1.2.3.4:0`), IPv6 bracket (`from [2001:db8::1]:0`) maupun tanpa bracket.
+
+**Duplikat dihapus**: `menu/{vmess,vless,trojan}.sh` mendefinisikan ulang
+`_xray_online_cnt` / `_xray_online_ips` setelah `lib/xray_helpers.sh` di-source,
+jadi versi API di lib tidak pernah terpakai. Sekarang definisi hanya satu di lib.
+
+**login-report**: kolom `N IP` memakai `lr_online_cnt` (API dulu, fallback log);
+`lr_xray_log_rows` kini membaca ekor file (1 MiB + 256 KiB dari `.1`) dan
+membandingkan timestamp sebagai string, jadi tidak butuh `mawk`/`gawk` `mktime`.
+
+**nginx real_ip**: `conf.d/mytunnel-realip.conf` menambah
+`set_real_ip_from` untuk seluruh rentang Cloudflare + `real_ip_header
+CF-Connecting-IP` + `real_ip_recursive on`. `$cf_ip` sekarang diturunkan dari
+`$remote_addr` (yang sudah ditulis ulang real_ip) sehingga header
+`CF-Connecting-IP` dari klien langsung tidak bisa dipalsukan.
+
+**logrotate**: blok Xray dapat `maxsize 50M` (sebelumnya hanya `daily`) plus
+cron per jam `/etc/cron.d/mytunnel-logrotate`, supaya access.log tidak
+membengkak di antara rotasi harian.
+
+Diverifikasi live di VPS `43.133.36.16` (Xray 26.11.9): `statsonlineiplist`
+mengembalikan IP publik klien sungguhan, `_xray_online_cnt` = 1, fallback log
+menghasilkan `2001:db8:abcd:1::/64` + `203.0.113.10` dari data uji (IPv6 /64
+digabung, Cloudflare/loopback/baris 10 menit lalu dibuang).
+
 ## v2026.11.23d — Total notif SSH = jumlah user aktif
 
 `Total` kembali menjadi jumlah user aktif (`Total : N user`), bukan jumlah PID.

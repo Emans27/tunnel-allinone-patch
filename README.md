@@ -69,3 +69,66 @@ SHA256SUMS
 Semua sub-skrip (setup, menu, fitur, cron, unit systemd, `configure-final-443`,
 `ports.conf`, `verify`, `uninstall`, login-report) ter-embed di dalam
 `install.sh` dan diekstrak saat runtime.
+
+## Deteksi IP online per user
+
+`Online` / kolom `N IP` dihitung dari **Xray Stats API**, bukan parsing
+`access.log`:
+
+```bash
+xray api statsonlineiplist -s 127.0.0.1:10085 -email sunek-vless@tunnel
+# {"ips":{"43.128.104.92":1796920769},"name":"user>>>sunek-vless@tunnel>>>online"}
+```
+
+Wajib ada di `/usr/local/etc/xray/config.json` (installer sudah menulis ini):
+
+```json
+"stats": {},
+"api": { "tag": "api", "services": ["StatsService"] },
+"policy": { "levels": { "0": { "statsUserOnline": true,
+                               "statsUserUplink": true, "statsUserDownlink": true } } },
+"outbounds": [ { "protocol": "freedom", "tag": "api" } ],
+"routing": { "rules": [ { "inboundTag": ["api"], "outboundTag": "api" } ] }
+```
+
+plus inbound `dokodemo-door` tag `api` di `127.0.0.1:10085`.
+
+Aturan hitung (lib/online_ips.py):
+
+- IPv4-mapped IPv6 (`::ffff:a.b.c.d`) dihitung sebagai IPv4.
+- IPv6 dikelompokkan per `/64` — satu perangkat tidak dobel.
+- `127.0.0.0/8`, `::1`, unspecified, link-local, dan semua rentang Cloudflare dibuang.
+- Hanya aktivitas dalam `ONLINE_WINDOW` detik terakhir (default 90, range 60-120):
+  `ONLINE_WINDOW=120 lreport` atau `export ONLINE_WINDOW=120` sebelum menu.
+
+Fallback: kalau API gagal/kosong, IP dibaca dari **ekor** `access.log`
+(`ONLINE_LOG_TAIL_BYTES`, default 256 KiB) — tidak pernah memuat seluruh file.
+
+### Kalau Xray di belakang nginx / Cloudflare
+
+1. nginx harus meneruskan IP klien asli ke Xray. Installer menulis
+   `/etc/nginx/conf.d/mytunnel-realip.conf`:
+
+   ```nginx
+   set_real_ip_from 173.245.48.0/20;   # ... seluruh rentang Cloudflare v4+v6
+   real_ip_header CF-Connecting-IP;
+   real_ip_recursive on;
+   ```
+
+   dan `mytunnel-locations.inc` mengirim `X-Real-IP` + `X-Forwarded-For: $cf_ip`
+   ke inbound Xray; Xray sendiri punya `sockopt.trustedXForwardedFor:
+   ["CF-Connecting-IP","X-Forwarded-For"]` sehingga IP asli masuk ke OnlineMap
+   dan ke `access.log`.
+
+2. Tanpa header itu (mis. mux lokal seperti httpmux yang meneruskan koneksi dari
+   `127.0.0.1`), Xray melihat loopback. Xray **membuang loopback** dari OnlineMap
+   (`app/stats/online_map.go`), jadi API kosong dan fallback log yang dipakai.
+   Solusi permanen: PROXY protocol (`proxy_protocol on` di nginx stream +
+   `"acceptProxyProtocol": true` di streamSettings inbound Xray).
+
+## Rotasi log
+
+`/etc/logrotate.d/mytunnel` mengatur `access.log`/`error.log` Xray
+(`daily`, `maxsize 50M`, `rotate 7`, `compress`, restart xray di postrotate) dan
+cron `/etc/cron.d/mytunnel-logrotate` menjalankannya tiap jam supaya file tidak
+membengkak di antara rotasi harian.

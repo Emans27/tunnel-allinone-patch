@@ -851,26 +851,78 @@ xray_reload() {
 
 
 
-# Jumlah sesi online user via Xray Stats API (bukan access.log).
-# Format output `xray api statsonline` (terverifikasi live 2026-10-09):
-#   ONLINE : {"stat":{"name":"user>>>a-vless@tunnel>>>online","value":2}}
-#   OFFLINE: {"stat":{"name":"user>>>a-vless@tunnel>>>online"}}   <- tanpa "value" = 0
-#   UNKNOWN: stderr "NotFound ... not found." + exit 1
-# Email offline tetap terdaftar (tanpa value), jadi hanya "value" yang menentukan angka.
-_xray_online_cnt() {
-  local email="$1" out val port
-  [ -z "$email" ] && { echo 0; return; }
+# ── IP online per user: Stats API dulu, fallback ekor access.log ────────────
+# Config Xray wajib punya: "stats":{}, "api" (StatsService), inbound dokodemo-door
+# tag "api", outbound freedom tag "api", dan policy.levels."0".statsUserOnline=true.
+#
+# Topologi: bila semua inbound listen di 127.0.0.1 (di belakang nginx), Xray
+# MEMBUANG loopback dari OnlineMap -> statsonline(iplist) selalu kosong.
+# Di topologi itu access.log tetap memuat IP asli klien (dari XFF nginx), jadi
+# fallback di bawah yang dipakai. Kalau Xray melihat IP klien langsung (listen
+# publik / PROXY protocol), API yang dipakai.
+ONLINE_WINDOW="${ONLINE_WINDOW:-90}"                      # detik; spec 60-120
+ONLINE_LOG_TAIL_BYTES="${ONLINE_LOG_TAIL_BYTES:-262144}"   # baca ekor log saja
+ONLINE_PY="${ONLINE_PY:-$ETC/lib/online_ips.py}"
+# ponytail: normalisasi IP (v6 /64, v4-mapped, buang loopback+Cloudflare) pakai
+# modul stdlib `ipaddress`; tanpa python3 hitungan IP dikosongkan, bukan ditebak
+# dengan regex (installer sendiri sudah wajib python3 untuk mux).
+_online_py_ok() { [ -r "$ONLINE_PY" ] && command -v python3 >/dev/null 2>&1; }
+
+# "sunek" -> email Xray sebenarnya (sunek-vless@tunnel, ...) dari config.json
+_xray_emails_for_user() {
+  local u="${1:-}" cfg out
+  [ -z "$u" ] && return 0
+  u="${u%%@*}"
+  u="$(printf '%s' "$u" | sed -E 's/-?(vmess|vless|trojan)$//')"
+  for cfg in "${XRAY_CFG:-}" /usr/local/etc/xray/config.json /etc/xray/config.json; do
+    [ -r "$cfg" ] || continue
+    out=$(jq -r --arg u "$u" '
+      .inbounds[]? | .settings.clients[]? | .email // empty
+      | select((. | sub("@.*$";"") | sub("-?(vmess|vless|trojan)$";"")) == $u)
+    ' "$cfg" 2>/dev/null | awk 'NF' | sort -u | head -20)
+    [ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
+  done
+  printf '%s\n' "${u}-vmess@tunnel" "${u}-vless@tunnel" "${u}-trojan@tunnel" "${u}@tunnel"
+}
+
+_xray_online_ips_api() {          # stdin: email per baris -> IP online (API)
+  local em port
   port=$(_xray_api_port_safe)
-  out=$(xray api statsonline -s "$port" -email "$email" 2>/dev/null)
-  if command -v jq >/dev/null 2>&1; then
-    val=$(printf '%s' "$out" | jq -r '.stat.value // 0' 2>/dev/null)
-  else
-    val=$(printf '%s' "$out" | sed -n 's/.*"value"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)
-  fi
-  case "$val" in
-    ''|*[!0-9]*) echo 0 ;;
-    *) echo "$val" ;;
-  esac
+  _online_py_ok || return 0
+  while IFS= read -r em; do
+    [ -n "$em" ] || continue
+    timeout 6 "$(_xray_bin)" api statsonlineiplist -s "$port" -email "$em" 2>/dev/null \
+      | python3 "$ONLINE_PY" api --window "$ONLINE_WINDOW" 2>/dev/null
+  done
+}
+
+_xray_online_ips_log() {          # stdin: email per baris -> IP dari ekor log
+  local log em args=()
+  if [ -n "${MYTUNNEL_PREFIX:-}" ]; then log="$MYTUNNEL_PREFIX/var/log/xray/access.log"
+  else log="/var/log/xray/access.log"; fi
+  [ -r "$log" ] || return 0
+  _online_py_ok || return 0
+  while IFS= read -r em; do [ -n "$em" ] && args+=(--email "$em"); done
+  [ "${#args[@]}" -gt 0 ] || return 0
+  python3 "$ONLINE_PY" log --log "$log" --window "$ONLINE_WINDOW" \
+    --tail-bytes "$ONLINE_LOG_TAIL_BYTES" "${args[@]}" 2>/dev/null
+}
+
+# IP online satu user, dipisah spasi; unik dan sudah dinormalisasi.
+_xray_online_ips() {
+  local u="${1:-}" emails ips
+  [ -n "$u" ] || return 0
+  emails=$(_xray_emails_for_user "$u")
+  [ -n "$emails" ] || return 0
+  ips=$(printf '%s\n' "$emails" | _xray_online_ips_api | awk 'NF' | sort -u)
+  [ -n "$ips" ] || ips=$(printf '%s\n' "$emails" | _xray_online_ips_log | awk 'NF' | sort -u)
+  printf '%s' "$ips" | paste -sd' ' -
+}
+
+_xray_online_cnt() {
+  local n
+  n=$(_xray_online_ips "${1:-}" | wc -w)
+  echo "${n:-0}"
 }
 
 # Email konvensi: <user>-<protokol>@tunnel  (harus sama dengan migrasi config xray)
@@ -931,6 +983,200 @@ _xray_log_count() {
 }
 __EMBED_EOF__
 chmod 644 "$ETC/lib/xray_helpers.sh"
+cat > "$ETC/lib/online_ips.py" << '__EMBED_EOF__'
+#!/usr/bin/env python3
+"""online_ips.py - hitung IP online per user Xray.
+
+Sumber utama : `xray api statsonlineiplist` (Stats API, butuh statsUserOnline).
+Fallback     : ekor access.log (hanya N byte terakhir, bukan seluruh file).
+
+Aturan:
+  * IPv4-mapped IPv6 (::ffff:a.b.c.d) disamakan dengan IPv4
+  * IPv6 dikelompokkan per /64 -> satu perangkat dihitung sekali
+  * loopback / unspecified / link-local dan rentang Cloudflare dibuang
+  * hanya IP dengan aktivitas dalam --window detik terakhir
+
+Pemakaian:
+  xray api statsonlineiplist -s 127.0.0.1:10085 -email u@tunnel | online_ips.py api --window 90
+  online_ips.py log --log /var/log/xray/access.log --window 90 --email u@tunnel
+
+Keluaran: satu IP (atau prefix /64) per baris, unik dan terurut.
+"""
+import argparse
+import ipaddress
+import json
+import re
+import sys
+import time
+
+CF_V4 = """173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22
+141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20
+197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13
+104.24.0.0/14 172.64.0.0/13 131.0.72.0/22""".split()
+CF_V6 = """2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32
+2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32""".split()
+CF_NETS = [ipaddress.ip_network(n) for n in CF_V4 + CF_V6]
+
+# 2026/12/10 23:27:48.714073 from 43.128.104.92:0 accepted tcp:... email: u@tunnel
+LOG_RE = re.compile(
+    r"^(?P<ts>\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2})(?:\.\d+)? "
+    r"from (?P<src>\S+) accepted .*? email: (?P<email>\S+)\s*$"
+)
+
+
+def norm(ip):
+    """Kembalikan key IP: IPv4 apa adanya, IPv6 sebagai prefix /64. None = dibuang."""
+    try:
+        addr = ipaddress.ip_address(ip.strip("[]"))
+    except ValueError:
+        return None
+    if addr.version == 4:
+        if addr.is_loopback or addr.is_unspecified or addr.is_link_local:
+            return None
+        return ipaddress.ip_network(addr)
+    if addr.ipv4_mapped:                      # ::ffff:a.b.c.d -> IPv4
+        return norm(str(addr.ipv4_mapped))
+    if addr.is_loopback or addr.is_unspecified or addr.is_link_local:
+        return None
+    return ipaddress.ip_network((addr, 64), strict=False)
+
+
+def keep(net):
+    if net is None:
+        return False
+    for cf in CF_NETS:
+        if cf.version == net.version and net.subnet_of(cf):
+            return False
+    return True
+
+
+def uniq(ips):
+    out = []
+    seen = set()
+    for ip in ips:
+        n = norm(ip)
+        if n is None or not keep(n) or n in seen:
+            continue
+        seen.add(n)
+        out.append(str(n).replace("/32", ""))
+    return sorted(out)
+
+
+def key(ip):
+    n = norm(ip)
+    if n is None or not keep(n):
+        return None
+    return str(n).replace("/32", "")
+
+
+def split_src(token):
+    """`[v6]:port`, `v6:port`, `v4:0` -> alamat saja."""
+    token = token.strip()
+    if token.startswith("[") and "]" in token:
+        return token[1:token.index("]")]
+    if token.count(":") >= 2:                 # IPv6 tanpa bracket, port = segmen terakhir
+        head, _, tail = token.rpartition(":")
+        if tail.isdigit():
+            return head
+        return token
+    return token.split(":", 1)[0]
+
+
+def cmd_api(args):
+    try:
+        data = json.load(sys.stdin)
+    except ValueError:
+        return 1
+    now = args.now or int(time.time())
+    pairs = []
+    raw = data.get("ips")
+    if isinstance(raw, dict):                 # statsonlineiplist -email
+        for ip, seen in raw.items():
+            if seen is None or int(seen) >= now - args.window:
+                pairs.append((data.get("name", "").split(">>>")[1]
+                              if ">>>" in data.get("name", "") else "", ip))
+    elif isinstance(data.get("users"), list):  # statsonlineiplist -all
+        for u in data["users"]:
+            for e in u.get("ips") or []:
+                if int(e.get("lastSeen") or 0) >= now - args.window:
+                    pairs.append((u.get("email", ""), e.get("ip", "")))
+    if args.with_email:
+        seen = set()
+        for email, ip in sorted(pairs):
+            k = key(ip)
+            if k is None or (email, k) in seen:
+                continue
+            seen.add((email, k))
+            print(f"{email}\t{k}")
+        return 0
+    for ip in uniq(ip for _, ip in pairs):
+        print(ip)
+    return 0
+
+
+def cmd_log(args):
+    now = args.now or int(time.time())
+    cutoff = now - args.window
+    emails = set(args.email or [])
+    if not emails:
+        return 1
+    try:
+        with open(args.log, "rb") as fh:
+            fh.seek(0, 2)
+            size = fh.tell()
+            fh.seek(max(0, size - args.tail_bytes))
+            chunk = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return 1
+    # baris pertama bisa terpotong di tengah -> buang
+    lines = chunk.splitlines()[1:] if size > args.tail_bytes else chunk.splitlines()
+    ips = []
+    for line in lines:
+        m = LOG_RE.match(line)
+        if not m or m.group("email") not in emails:
+            continue
+        try:
+            ts = time.mktime(time.strptime(m.group("ts"), "%Y/%m/%d %H:%M:%S"))
+        except ValueError:
+            continue
+        if ts < cutoff:
+            continue
+        ips.append(split_src(m.group("src")))
+    for ip in uniq(ips):
+        print(ip)
+    return 0
+
+
+def cmd_norm(args):
+    for line in sys.stdin:
+        k = key(line.strip())
+        if k:
+            print(k)
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    a = sub.add_parser("api")
+    a.add_argument("--window", type=int, default=90)
+    a.add_argument("--now", type=int, default=0)
+    a.add_argument("--with-email", action="store_true")
+    sub.add_parser("norm")
+    l = sub.add_parser("log")
+    l.add_argument("--log", required=True)
+    l.add_argument("--window", type=int, default=90)
+    l.add_argument("--tail-bytes", type=int, default=262144)
+    l.add_argument("--email", action="append")
+    l.add_argument("--now", type=int, default=0)
+    args = ap.parse_args()
+    return {"api": cmd_api, "log": cmd_log, "norm": cmd_norm}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+__EMBED_EOF__
+chmod 755 "$ETC/lib/online_ips.py"
 cat > "$ETC/lib/ssh_helpers.sh" << '__EMBED_EOF__'
 #!/bin/bash
 # mytunnel lib/ssh_helpers.sh - DB & user helpers (60 col, flock, no eval)
@@ -3502,18 +3748,9 @@ do_modify() {
   echo -ne "${GREY}Enter...${RESET}"; read -r _
 }
 
-_xray_online_cnt() {
-  local _u="$1" _log="/var/log/xray/access.log"
-  [ -n "${MYTUNNEL_PREFIX:-}" ] && [ -f "$MYTUNNEL_PREFIX/var/log/xray/access.log" ] && _log="$MYTUNNEL_PREFIX/var/log/xray/access.log"
-  [ -f "$_log" ] || { echo 0; return; }
-  tail -n 5000 "$_log" 2>/dev/null | grep -F "email: $_u" 2>/dev/null | grep -oE 'from [0-9]{1,3}(\.[0-9]{1,3}){3}' 2>/dev/null | awk '{print $2}' 2>/dev/null | sort -u 2>/dev/null | wc -l 2>/dev/null | tr -d ' '
-}
-_xray_online_ips() {
-  local _u="$1" _log="/var/log/xray/access.log"
-  [ -n "${MYTUNNEL_PREFIX:-}" ] && [ -f "$MYTUNNEL_PREFIX/var/log/xray/access.log" ] && _log="$MYTUNNEL_PREFIX/var/log/xray/access.log"
-  [ -f "$_log" ] || return
-  tail -n 5000 "$_log" 2>/dev/null | grep -F "email: $_u" 2>/dev/null | grep -oE 'from [0-9]{1,3}(\.[0-9]{1,3}){3}' 2>/dev/null | awk '{print $2}' 2>/dev/null | sort -u 2>/dev/null | tr '\n' ' ' 2>/dev/null | head -c 28
-}
+# _xray_online_cnt/_xray_online_ips TIDAK didefinisikan di sini: versi tunggal ada
+# di lib/xray_helpers.sh (Stats API + fallback ekor access.log). Duplikat lokal
+# dulu menimpa versi lib dan menghitung IP dari 5000 baris log tanpa filter window.
 do_list() {
   clear 2>/dev/null || true
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
@@ -3537,7 +3774,7 @@ do_list() {
     done < <(_list_users_raw)
   fi
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
-  echo -e "${GREY}Lim=Limit IP, Q=Quota GB, On=IP unik di access.log (5k)${RESET}"
+  echo -e "${GREY}Lim=Limit IP, Q=Quota GB, On=IP online (Stats API/access.log, ${ONLINE_WINDOW}s)${RESET}"
   echo -e "${GREY}Pilih nomor untuk detail (0 kembali):${RESET}"
   echo -ne "${CYAN}Nomor: ${RESET}"
   read -r num
@@ -4072,18 +4309,9 @@ do_modify() {
   echo -ne "${GREY}Enter...${RESET}"; read -r _
 }
 
-_xray_online_cnt() {
-  local _u="$1" _log="/var/log/xray/access.log"
-  [ -n "${MYTUNNEL_PREFIX:-}" ] && [ -f "$MYTUNNEL_PREFIX/var/log/xray/access.log" ] && _log="$MYTUNNEL_PREFIX/var/log/xray/access.log"
-  [ -f "$_log" ] || { echo 0; return; }
-  tail -n 5000 "$_log" 2>/dev/null | grep -F "email: $_u" 2>/dev/null | grep -oE 'from [0-9]{1,3}(\.[0-9]{1,3}){3}' 2>/dev/null | awk '{print $2}' 2>/dev/null | sort -u 2>/dev/null | wc -l 2>/dev/null | tr -d ' '
-}
-_xray_online_ips() {
-  local _u="$1" _log="/var/log/xray/access.log"
-  [ -n "${MYTUNNEL_PREFIX:-}" ] && [ -f "$MYTUNNEL_PREFIX/var/log/xray/access.log" ] && _log="$MYTUNNEL_PREFIX/var/log/xray/access.log"
-  [ -f "$_log" ] || return
-  tail -n 5000 "$_log" 2>/dev/null | grep -F "email: $_u" 2>/dev/null | grep -oE 'from [0-9]{1,3}(\.[0-9]{1,3}){3}' 2>/dev/null | awk '{print $2}' 2>/dev/null | sort -u 2>/dev/null | tr '\n' ' ' 2>/dev/null | head -c 28
-}
+# _xray_online_cnt/_xray_online_ips TIDAK didefinisikan di sini: versi tunggal ada
+# di lib/xray_helpers.sh (Stats API + fallback ekor access.log). Duplikat lokal
+# dulu menimpa versi lib dan menghitung IP dari 5000 baris log tanpa filter window.
 do_list() {
   clear 2>/dev/null || true
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
@@ -4107,7 +4335,7 @@ do_list() {
     done < <(_list_users_raw)
   fi
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
-  echo -e "${GREY}Lim=Limit IP, Q=Quota GB, On=IP unik di access.log (5k)${RESET}"
+  echo -e "${GREY}Lim=Limit IP, Q=Quota GB, On=IP online (Stats API/access.log, ${ONLINE_WINDOW}s)${RESET}"
   echo -e "${GREY}Pilih nomor untuk detail (0 kembali):${RESET}"
   echo -ne "${CYAN}Nomor: ${RESET}"
   read -r num
@@ -4641,18 +4869,9 @@ do_modify() {
   echo -ne "${GREY}Enter...${RESET}"; read -r _
 }
 
-_xray_online_cnt() {
-  local _u="$1" _log="/var/log/xray/access.log"
-  [ -n "${MYTUNNEL_PREFIX:-}" ] && [ -f "$MYTUNNEL_PREFIX/var/log/xray/access.log" ] && _log="$MYTUNNEL_PREFIX/var/log/xray/access.log"
-  [ -f "$_log" ] || { echo 0; return; }
-  tail -n 5000 "$_log" 2>/dev/null | grep -F "email: $_u" 2>/dev/null | grep -oE 'from [0-9]{1,3}(\.[0-9]{1,3}){3}' 2>/dev/null | awk '{print $2}' 2>/dev/null | sort -u 2>/dev/null | wc -l 2>/dev/null | tr -d ' '
-}
-_xray_online_ips() {
-  local _u="$1" _log="/var/log/xray/access.log"
-  [ -n "${MYTUNNEL_PREFIX:-}" ] && [ -f "$MYTUNNEL_PREFIX/var/log/xray/access.log" ] && _log="$MYTUNNEL_PREFIX/var/log/xray/access.log"
-  [ -f "$_log" ] || return
-  tail -n 5000 "$_log" 2>/dev/null | grep -F "email: $_u" 2>/dev/null | grep -oE 'from [0-9]{1,3}(\.[0-9]{1,3}){3}' 2>/dev/null | awk '{print $2}' 2>/dev/null | sort -u 2>/dev/null | tr '\n' ' ' 2>/dev/null | head -c 28
-}
+# _xray_online_cnt/_xray_online_ips TIDAK didefinisikan di sini: versi tunggal ada
+# di lib/xray_helpers.sh (Stats API + fallback ekor access.log). Duplikat lokal
+# dulu menimpa versi lib dan menghitung IP dari 5000 baris log tanpa filter window.
 do_list() {
   clear 2>/dev/null || true
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
@@ -4676,7 +4895,7 @@ do_list() {
     done < <(_list_users_raw)
   fi
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
-  echo -e "${GREY}Lim=Limit IP, Q=Quota GB, On=IP unik di access.log (5k)${RESET}"
+  echo -e "${GREY}Lim=Limit IP, Q=Quota GB, On=IP online (Stats API/access.log, ${ONLINE_WINDOW}s)${RESET}"
   echo -e "${GREY}Pilih nomor untuk detail (0 kembali):${RESET}"
   echo -ne "${CYAN}Nomor: ${RESET}"
   read -r num
@@ -6125,7 +6344,7 @@ write_config() {
     "services": ["StatsService"]
   },
   "policy": {
-    "levels": { "0": { "statsUserUplink": true, "statsUserDownlink": true } },
+    "levels": { "0": { "statsUserUplink": true, "statsUserDownlink": true, "statsUserOnline": true } },
     "system": { "statsInboundUplink": true, "statsInboundDownlink": true }
   },
   "inbounds": [
@@ -6235,7 +6454,8 @@ write_config() {
   ],
   "outbounds": [
     { "protocol": "freedom", "tag": "direct" },
-    { "protocol": "blackhole", "tag": "blocked" }
+    { "protocol": "blackhole", "tag": "blocked" },
+    { "protocol": "freedom", "tag": "api" }
   ],
   "routing": {
     "rules": [
@@ -6789,12 +7009,40 @@ LOC_EOF
   # Heredoc ber-quote: $ bebas tanpa escaping (anti regressi $ ter-expand kosong).
   local REALIP_INC="$NGINX_CONF_DIR/conf.d/mytunnel-realip.conf"
   cat > "$REALIP_INC" << 'REALIP_EOF'
-# IP klien asli via Cloudflare CF-Connecting-IP; fallback ke $remote_addr.
-# Dipisah ke conf.d agar termuat di nginx.conf distro maupun nginx.conf mytunnel.
+# IP klien asli: Cloudflare / proxy tepercaya menulis ulang $remote_addr.
+# real_ip hanya berlaku untuk sumber di set_real_ip_from, jadi header
+# CF-Connecting-IP dari klien langsung TIDAK bisa dipalsukan.
+set_real_ip_from 173.245.48.0/20;
+set_real_ip_from 103.21.244.0/22;
+set_real_ip_from 103.22.200.0/22;
+set_real_ip_from 103.31.4.0/22;
+set_real_ip_from 141.101.64.0/18;
+set_real_ip_from 108.162.192.0/18;
+set_real_ip_from 190.93.240.0/20;
+set_real_ip_from 188.114.96.0/20;
+set_real_ip_from 197.234.240.0/22;
+set_real_ip_from 198.41.128.0/17;
+set_real_ip_from 162.158.0.0/15;
+set_real_ip_from 104.16.0.0/13;
+set_real_ip_from 104.24.0.0/14;
+set_real_ip_from 172.64.0.0/13;
+set_real_ip_from 131.0.72.0/22;
+set_real_ip_from 2400:cb00::/32;
+set_real_ip_from 2606:4700::/32;
+set_real_ip_from 2803:f800::/32;
+set_real_ip_from 2405:b500::/32;
+set_real_ip_from 2405:8100::/32;
+set_real_ip_from 2a06:98c0::/29;
+set_real_ip_from 2c0f:f248::/32;
+real_ip_header CF-Connecting-IP;
+real_ip_recursive on;
+
+# $cf_ip dipakai mytunnel-locations.inc (X-Real-IP / X-Forwarded-For ke Xray).
+# Setelah real_ip, $remote_addr SUDAH IP klien -> map ini tidak mempercayai
+# header apa pun dari klien langsung.
 log_format realip '$remote_addr - $cf_ip [$time_local] "$request" $status $body_bytes_sent "$http_user_agent"';
-map $http_cf_connecting_ip $cf_ip {
-  default $http_cf_connecting_ip;
-  ""      $remote_addr;
+map $remote_addr $cf_ip {
+  default $remote_addr;
 }
 access_log /var/log/nginx/access.log realip;
 REALIP_EOF
@@ -9273,6 +9521,11 @@ install_logrotate(){
     echo -e "${GREEN}logrotate: $dst${RESET}"
   fi
   if [ -z "$BASE" ] && command -v logrotate >/dev/null 2>&1; then
+    # logrotate.timer distro hanya harian; maxsize 50M baru berguna kalau
+    # dijalankan lebih sering -> cron per jam memakai state file yang sama.
+    printf '%s\n' '17 * * * * root /usr/sbin/logrotate /etc/logrotate.d/mytunnel >/dev/null 2>&1' \
+      > /etc/cron.d/mytunnel-logrotate 2>/dev/null || true
+    chmod 644 /etc/cron.d/mytunnel-logrotate 2>/dev/null || true
     logrotate -d "$dst" 2>&1 | head -n 20 || true
   fi
 }
@@ -9297,6 +9550,7 @@ cat > "$ETC/logrotate.d/mytunnel" << '__EMBED_EOF__'
 }
 /var/log/xray/access.log /var/log/xray/error.log {
     daily
+    maxsize 50M
     rotate 7
     compress
     delaycompress
@@ -11094,32 +11348,24 @@ lr_xray_config_rows(){
 lr_xray_log_rows(){
   local minutes="${1:-15}" root="${XRAY_ACCESS_LOG}"
   [ -r "$root" ] || return 0
-  # cutoff epoch dihitung sekali di bash; awk bandingkan angka, tanpa fork date per baris
-  local cutoff
-  cutoff=$(date +%s); cutoff=$(( cutoff - minutes*60 ))
+  # cutoff sebagai STRING "YYYY/MM/DD HH:MM:SS"; format log fixed-width sehingga
+  # perbandingan leksikal = perbandingan waktu. Tidak butuh mktime (mawk-safe)
+  # dan tidak fork `date` per baris.
+  local cutstr
+  cutstr=$(date -d "@$(( $(date +%s) - minutes*60 ))" '+%Y/%m/%d %H:%M:%S')
 
-  local files=("$root")
-  [ -r "${root}.1" ] && files+=("${root}.1")
-  [ -r "${root}.2.gz" ] && files+=("${root}.2.gz")
-
-  # log Xray pakai waktu LOKAL (TZ VPS); mktime() GNU awk mengembalikan epoch UTC dari
-  # waktu lokal sehingga langsung bisa dibandingkan dengan cutoff `date +%s` (UTC).
-  cat "${files[@]}" 2>/dev/null | awk -v cut="$cutoff" '
+  # hanya EKOR log dibaca (file besar tidak boleh dimuat seluruhnya)
+  { tail -c 1048576 "$root" 2>/dev/null; [ -r "${root}.1" ] && tail -c 262144 "${root}.1" 2>/dev/null; } | awk -v cut="$cutstr" '
     /accepted/ && /email:/ {
-      # POSIX awk tidak dukung {n} interval quantifier -> pakai kelas eksplisit.
-      # Tanpa ini match() selalu gagal dan TIDAK ADA baris yang difilter window,
-      # sehingga traffic lama (jam lalu) tetap dianggap "user aktif".
-      if (match($1, /^[0-9][0-9][0-9][0-9]\/[0-9][0-9]\/[0-9][0-9]$/) && match($2, /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) {
-        split($1, A, "/"); split($2, B, ":")
-        sec = mktime(A[1]" "A[2]" "A[3]" "B[1]" "B[2]" "int(B[3]))
-        if (sec>0 && sec<cut) next
-      }
-      ip="?"; for(i=1;i<=NF;i++){ if($i=="from"){ split($(i+1),b,":"); ip=b[1]; break } }
+      if (($1 " " $2) < cut) next
+      src="?"; for(i=1;i<=NF;i++){ if($i=="from"){ src=$(i+1); break } }
+      gsub(/^\[/, "", src); sub(/\]:[0-9]+$/, "", src)
+      if (src ~ /:/) sub(/:[0-9]+$/, "", src); else sub(/:.*/, "", src)
+      ip=src
       email=""; for(i=1;i<=NF;i++){ if($i=="email:"){ email=$(i+1); break } }
       tag="?"; for(i=1;i<=NF;i++){ if($i ~ /^\[/) { tag=$i; gsub(/^\[|\]$/,"",tag); sub(/ *>>.*/,"",tag); break } }
-      proto="?"; if(tag ~ /^vlnui|^vless/) proto="VLESS"
       split(tag,t,"-"); p=t[1]
-      if (p=="vmess") proto="VMESS"; else if (p=="vless") proto="VLESS"; else if (p=="trojan") proto="TROJAN"
+      if (p=="vmess") proto="VMESS"; else if (p=="vless") proto="VLESS"; else if (p=="trojan") proto="TROJAN"; else proto="?"
       print ip, proto, email, tag
     }'
 }
@@ -11134,6 +11380,32 @@ lr_xray_stats_ready(){
   up=$(jq -r '.policy.system.statsInboundUplink // false' "$XRAY_CONFIG" 2>/dev/null)
   [ "$up" = "true" ] || return 1
   return 0
+}
+
+# ── IP online per user: Stats API dulu, fallback ekor access.log ────────────
+# Butuh policy.levels."0".statsUserOnline=true + inbound dokodemo-door tag "api".
+# Di belakang nginx (inbound Xray listen 127.0.0.1) Xray membuang loopback dari
+# OnlineMap -> API kosong dan fallback log yang dipakai; log tetap memuat IP asli
+# klien dari header X-Forwarded-For yang dipasang nginx.
+LR_ONLINE_WINDOW="${LR_ONLINE_WINDOW:-90}"
+LR_ONLINE_TAIL_BYTES="${LR_ONLINE_TAIL_BYTES:-262144}"
+lr_online_py(){
+  local f
+  for f in "${LR_BASE:-/opt/login-report}/lib/online_ips.py" /etc/mytunnel/lib/online_ips.py; do
+    [ -r "$f" ] && { printf '%s' "$f"; return 0; }
+  done
+  return 1
+}
+lr_online_cnt(){    # $1 = email penuh Xray, mis. "sunek-vless@tunnel"
+  local em="${1:-}" py ips
+  [ -n "$em" ] || { echo 0; return; }
+  py=$(lr_online_py) || { echo 0; return; }
+  command -v python3 >/dev/null 2>&1 || { echo 0; return; }
+  ips=$(timeout 6 xray api statsonlineiplist -s "$XRAY_API_ADDR" -email "$em" 2>/dev/null \
+        | python3 "$py" api --window "$LR_ONLINE_WINDOW" 2>/dev/null)
+  [ -n "$ips" ] || ips=$(python3 "$py" log --log "$XRAY_ACCESS_LOG" --window "$LR_ONLINE_WINDOW" \
+        --tail-bytes "$LR_ONLINE_TAIL_BYTES" --email "$em" 2>/dev/null)
+  printf '%s\n' "$ips" | awk 'NF' | sort -u | wc -l | tr -d ' '
 }
 
 lr_stat_bytes(){
@@ -11246,31 +11518,25 @@ lr_xray_block(){
 
   # gabung email dari log — HANYA user yang aktif dalam window (sesuai spesifikasi:
   # "hanya tampilkan user yang aktif saat ini") DAN terdaftar di db mytunnel
-  local -A all=() tagof=()
+  local -A all=() tagof=() fullof=()
   local e pfx udb
   pfx="/etc/mytunnel/db/${proto,,}.txt"
   udb=$(awk -F'|' '!/^#/ && NF>=7 && $7 ~ /active/ {print $1}' "$pfx" 2>/dev/null | sort -u)
   local -A known=()
   while read -r k; do [ -n "$k" ] && known["$k"]=1; done <<< "$udb"
 
-  while read -r ip p e t; do
+  while read -r ip p em t; do
     [ "$p" = "$proto" ] || continue
-    [ -n "$e" ] && e="${e%%@*}"  # buang domain @tunnel
+    e="${em%%@*}"                  # buang domain @tunnel
     [ -z "$e" ] && continue
     # cocokkan ke db: "sunek-vless" atau "sunek"
     [ -z "${known[$e]+x}" ] && [ -z "${known[$(lr_db_norm_user "$e")]+x}" ] && continue
-    [ -z "${all[$e]+x}" ] && { all[$e]=1; tagof[$e]="${t:-?}|-"; }
+    [ -z "${all[$e]+x}" ] && { all[$e]=1; tagof[$e]="${t:-?}|-"; fullof[$e]="$em"; }
   done <<< "$logrows"
 
-  # hitung IP unik per email (filter sama: hanya user db mytunnel yang aktif)
-  local -A uniqip=()
-  while read -r ip p e t; do
-    [ "$p" = "$proto" ] || continue
-    [ -n "$e" ] && e="${e%%@*}"
-    [ -z "$e" ] && continue
-    [ -z "${all[$e]+x}" ] && continue
-    [ "$ip" != "?" ] && [ -n "$ip" ] && uniqip["$e"]+="$ip "
-  done <<< "$logrows"
+  # ── IP online: Stats API dulu, fallback ekor access.log (lihat lr_online_cnt) ──
+  # dulu dihitung dari uniqip[] hasil logrows; sekarang per user lewat API/log
+  # supaya IPv6 /64 + v4-mapped + Cloudflare ikut ternormalisasi.
 
   # urut abjad
   sorted=$(printf '%s\n' "${!all[@]}" | sort -f)
@@ -11286,9 +11552,9 @@ lr_xray_block(){
     # kolom 6 db = BYTE mentah, bukan GB -> konversi (0 tetap "0GB")
     used_b=$(lr_db_used_bytes "$proto" "$e")
     usage="$(lr_fmt_gb_short "$used_b")"
-    # IP unik
-    ips=$(printf '%s' "${uniqip[$e]:-}" | tr ' ' '\n' | grep -v '^$' | sort -u | wc -l)
-    [ "$ips" -eq 0 ] && ips=1
+    # IP online: Stats API (statsonlineiplist) dulu, fallback ekor access.log
+    ips=$(lr_online_cnt "${fullof[$e]:-$e}")
+    [ "${ips:-0}" -eq 0 ] && ips=1
     # satu baris mono rapi: <code>nama | 12GB | 2 IP</code>
     body+="$(lr_code "$(printf '%s | %s | %s IP' "$name" "$usage" "$ips")")"$'\n'
     total=$((total+1))
@@ -11889,6 +12155,7 @@ chmod 755 "$LR_OPT" "$LR_OPT/lib" 2>/dev/null || true
 chmod 700 "$LR_ETC" 2>/dev/null || true
 install -m 644 "$LR_DIR/lib/common.sh"    "$LR_OPT/lib/common.sh"    2>/dev/null || true
 install -m 644 "$LR_DIR/lib/collector.sh" "$LR_OPT/lib/collector.sh" 2>/dev/null || true
+install -m 755 "$ETC/lib/online_ips.py"     "$LR_OPT/lib/online_ips.py"  2>/dev/null || true
 install -m 755 "$LR_DIR/lib/core.sh"      "$LR_OPT/lib/core.sh"      2>/dev/null || true
 install -m 755 "$LR_DIR/menu.sh"          "$LR_OPT/menu.sh"          2>/dev/null || true
 install -m 755 "$LR_DIR/uninstall.sh"     "$LR_OPT/uninstall.sh"     2>/dev/null || true
