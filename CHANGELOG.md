@@ -1,3 +1,15 @@
+## v2026.12.11a — panduan restore hanya di bot (blok <pre> bisa disalin), JSON dihapus
+
+- Panduan restore **tidak lagi dicetak di terminal dan tidak lagi ditulis**
+  (`CARA-RESTORE.txt` dihapus, termasuk dari dalam arsip). Backup mengirim satu pesan
+  Telegram berisi ringkasan akun + langkah restore di dalam blok `<pre>`
+  (`parse_mode=HTML`) sehingga bisa diketuk-lama untuk disalin.
+- Export JSON mandiri (`/root/backup/mytunnel-accounts-*.json`) dihentikan dan cron
+  harian `export_json.sh` dicabut dari `/etc/cron.d/mytunnel`. `etc/mytunnel/export/accounts.json`
+  di dalam arsip tetap ada sebagai sumber restore bila `db/*.txt` hilang.
+- README dipangkas: satu perintah instalasi, bagian Struktur repo / Deteksi IP online /
+  Xray di belakang nginx / Rotasi log / Limit IP-PID / Backup-restore dihapus.
+  Versi README mengikuti tanggal rilis (v2026.12.11a, 11 Des 2026).
 ## v2026.12.10d — setiap backup menyertakan panduan restore (Termius/SFTP)
 
 Backup sekarang menulis `CARA-RESTORE.txt`:
