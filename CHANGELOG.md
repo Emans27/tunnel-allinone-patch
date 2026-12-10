@@ -1,3 +1,18 @@
+## v2026.12.10d — setiap backup menyertakan panduan restore (Termius/SFTP)
+
+Backup sekarang menulis `CARA-RESTORE.txt`:
+
+- file terpisah di `/root/backup/mytunnel-<ts>-CARA-RESTORE.txt` (600), dan
+- salinan **di dalam arsip zip** (`CARA-RESTORE.txt` di root arsip), jadi panduan
+  tetap ada walau arsip dipindah ke VPS lain; untuk arsip `tar.gz` dibuat sidecar
+  `mytunnel-<ts>-CARA-RESTORE.txt`.
+
+Isinya langkah nyata: restore lewat menu (6 Fitur → 8 Restore), upload arsip via tab
+SFTP Termius ke `/root/backup` lalu `restore-file`, kasus VPS baru/reinstall, restore
+JSON akun saja, perintah verifikasi (`accounts.py verify`), dan daftar hal yang tidak
+ikut dipulihkan. Panduan juga dicetak di akhir proses backup dan ringkasannya dikirim
+ke Telegram bersama file backup.
+
 ## v2026.12.10c — satu prompt limit SSH: `N` atau `N/M`
 
 Buat akun SSH dulu menanyakan dua baris (`Limit (IP)` lalu `Limit (PID)`) sehingga

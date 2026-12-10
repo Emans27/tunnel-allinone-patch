@@ -15367,6 +15367,92 @@ sys.exit(0 if n else 1)
 PYPY
 }
 
+# Panduan restore ditulis di setiap backup: file terpisah di /root/backup dan
+# juga di dalam arsip (CARA-RESTORE.txt) supaya tetap ada walau arsip dipindah.
+_write_restore_guide() { # $1=path tujuan $2=nama arsip
+  local out="$1" arch="$2" tmpl
+  tmpl="$out.tmpl"
+  cat > "$tmpl" << 'GUIDE_EOF'
+CARA RESTORE BACKUP mytunnel
+============================
+
+Arsip : @ARCH@
+Isi   : akun SSH + Xray (db & config), export/accounts.json, sertifikat,
+        nginx, dropbear host key, opt/login-report, var/lib/mytunnel.
+
+--------------------------------------------------------------------------
+A. RESTORE DI VPS YANG SAMA (arsip sudah ada di server)
+--------------------------------------------------------------------------
+1. Login Termius (SSH) sebagai root ke VPS ini.
+2. Jalankan:   menu
+3. Pilih:      6) Fitur / Features
+4. Pilih:      8) Restore
+5. Masukkan nomor arsip (1 = paling baru), Enter.
+6. Kalau ditanya domain: a = pakai domain lama, b = domain baru (reissue cert).
+7. Tunggu "Restore selesai". Ada baris [!] = ada selisih, cek bagian VERIFIKASI.
+
+Tanpa menu (langsung):
+  bash /etc/mytunnel/features/backup.sh
+  -> pilih 2 (Restore dari backup lokal)
+
+--------------------------------------------------------------------------
+B. UPLOAD ARSIP DARI HP/LAPTOP PAKAI SFTP DI TERMIUS
+--------------------------------------------------------------------------
+1. Buka Termius, pilih host VPS ini, buka tab "SFTP" (ikon file/folder).
+2. Masuk ke folder:  /root/backup
+   (kalau belum ada, buat dulu di terminal: mkdir -p /root/backup)
+3. Upload file arsip (drag & drop di desktop, atau tombol upload di HP).
+   Boleh juga ditaruh di /root.
+4. Tutup SFTP, buka terminal host yang sama, lalu jalankan:
+
+   bash /etc/mytunnel/features/backup.sh restore-file /root/backup/@ARCH@
+
+   (sesuaikan path dengan lokasi upload; tombol Tab untuk autocomplete)
+
+5. Restore berjalan non-interaktif: snapshot -> ekstrak -> akun ->
+   validasi config -> restart -> verifikasi. Gagal validasi = rollback otomatis.
+
+--------------------------------------------------------------------------
+C. VPS BARU / BARU REINSTALL
+--------------------------------------------------------------------------
+1. Install dulu scriptnya:
+     wget -O install.sh https://raw.githubusercontent.com/Emans27/tunnel-allinone-patch/main/install.sh
+     chmod +x install.sh && ./install.sh
+2. Upload arsip lewat SFTP ke /root/backup (langkah B.1-B.3).
+3. Jalankan:
+     bash /etc/mytunnel/features/backup.sh restore-file /root/backup/@ARCH@
+4. Domain: pilih b (domain baru) kalau domain VPS ini beda dari arsip.
+
+--------------------------------------------------------------------------
+D. HANYA AKUN (TANPA SERTIFIKAT / NGINX)
+--------------------------------------------------------------------------
+  bash /etc/mytunnel/features/backup.sh restore-json-file /root/backup/<accounts>.json
+atau menu: 6) Fitur -> 8) Restore -> 4) Restore akun dari JSON
+
+--------------------------------------------------------------------------
+E. VERIFIKASI SETELAH RESTORE (WAJIB)
+--------------------------------------------------------------------------
+  python3 /etc/mytunnel/lib/accounts.py verify --db-dir /etc/mytunnel/db
+  # harus: RESULT: OK
+
+  for f in ssh vmess vless trojan; do echo "[$f]"; cat /etc/mytunnel/db/$f.txt; done
+  systemctl is-active xray nginx dropbear
+  # tes login nyata dari komputer lain:
+  ssh -p 90 USER@IP_VPS
+
+--------------------------------------------------------------------------
+F. YANG TIDAK IKUT DIPULIHKAN
+--------------------------------------------------------------------------
+- password root VPS / kunci SSH admin
+- token bot Telegram (config login-report tidak ditimpa bila sudah ada)
+- paket sistem dan user non-panel di /etc/passwd
+
+GUIDE_EOF
+  sed -e "s|@ARCH@|$arch|g" "$tmpl" > "$out" 2>/dev/null || cp -f "$tmpl" "$out" 2>/dev/null || true
+  rm -f "$tmpl" 2>/dev/null || true
+  chmod 600 "$out" 2>/dev/null || true
+}
+
 # ---------- manifest ----------
 # zip: MANIFEST.txt + root/crontab.txt masuk ke arsip. tar.gz: sidecar *.manifest.txt
 # (gzip tak bisa di-append). Berisi versi, domain, IP lama, tanggal, jumlah akun.
@@ -15394,13 +15480,15 @@ EOF
 import sys, zipfile, os
 arch, tmp = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(arch, "a") as z:
-    for rel in ("MANIFEST.txt", "root/crontab.txt"):
+    for rel in ("MANIFEST.txt", "root/crontab.txt", "CARA-RESTORE.txt"):
         p = os.path.join(tmp, rel)
         if os.path.exists(p) and os.path.getsize(p) > 0:
             z.write(p, rel)
 PYPY
       ;;
     *) cp -f "$tmp/MANIFEST.txt" "$arch.manifest.txt" 2>/dev/null || true
+       cp -f "$tmp/CARA-RESTORE.txt" "${arch%.tar.gz}-CARA-RESTORE.txt" 2>/dev/null || true
+       chmod 600 "${arch%.tar.gz}-CARA-RESTORE.txt" 2>/dev/null || true
        chmod 600 "$arch.manifest.txt" 2>/dev/null || true ;;
   esac
 }
@@ -15682,6 +15770,9 @@ do_backup() {
     arch="$REAL_BACKUP_DIR/mytunnel-$ts.tar.gz"
     tar -czf "$arch" -C "$TAR_ROOT" "${BACKUP_ITEMS[@]}" 2>/dev/null || true
   fi
+  _write_restore_guide "$tmp/CARA-RESTORE.txt" "$(basename "$arch")"
+  cp -f "$tmp/CARA-RESTORE.txt" "${arch%.zip}-CARA-RESTORE.txt" 2>/dev/null \
+    || cp -f "$tmp/CARA-RESTORE.txt" "${arch%.tar.gz}-CARA-RESTORE.txt" 2>/dev/null || true
   _write_manifest "$arch" "$tmp"
   rm -rf "$tmp" 2>/dev/null || true
   # export akun ke JSON (portabel: tanpa sertifikat, bisa dipulihkan di VPS lain)
@@ -15691,6 +15782,12 @@ do_backup() {
     chmod 600 "$arch" 2>/dev/null || true
     echo -e "${GREEN}Backup dibuat: $arch${RESET}"
     ls -lh "$arch" ${json:+"$json"} 2>&1 | sed 's/^/  /'
+    local guide="${arch%.zip}-CARA-RESTORE.txt"
+    [ -s "$guide" ] || guide="${arch%.tar.gz}-CARA-RESTORE.txt"
+    if [ -s "$guide" ]; then
+      echo -e "${CYAN}Cara restore (juga di dalam arsip: CARA-RESTORE.txt):${RESET}"
+      sed -e "s/^/  /" "$guide" | head -60
+    fi
     declare -f fh_log >/dev/null 2>&1 && fh_log "backup $arch $json" || true
     # kirim file ke Telegram (zip + json) lalu satu pesan ringkasan
     _kirim_dokumen "$arch" "$(basename "$arch")"
@@ -15704,6 +15801,10 @@ do_backup() {
     _kirim_telegram "BACKUP OTOMATIS
 File : $(basename "$arch")${json:+
 JSON : $(basename "$json")}
+Cara restore: file $(basename "${arch%.zip}")-CARA-RESTORE.txt
+  SFTP : upload arsip ke /root/backup
+  Lalu : bash /etc/mytunnel/features/backup.sh restore-file /root/backup/$(basename "$arch")
+  Cek  : python3 /etc/mytunnel/lib/accounts.py verify --db-dir /etc/mytunnel/db
 Total : $tot akun
 SSH : $ssh_n
 VMESS : $vm_n
