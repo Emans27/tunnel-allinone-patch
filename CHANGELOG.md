@@ -1,3 +1,16 @@
+## v2026.12.10c — satu prompt limit SSH: `N` atau `N/M`
+
+Buat akun SSH dulu menanyakan dua baris (`Limit (IP)` lalu `Limit (PID)`) sehingga
+tampak seperti prompt ganda. Sekarang satu prompt `Limit (IP/PID)`:
+
+- `2`   → limit IP 2, limit PID 0
+- `2/3` → limit IP 2, limit PID 3
+- `0` / kosong → tanpa batas
+
+`Edit Limit (IP/PID)` dan `Edit Limit (IP/PID) All` (menu 12/13) memakai format yang
+sama; bila hanya angka yang diisi, limit PID user dipertahankan (edit) atau di-set 0
+(semua).
+
 ## v2026.12.10b — limit IP/PID akun SSH + backup/restore akun yang benar-benar akurat
 
 ### Limit IP / device dan limit PID untuk akun SSH

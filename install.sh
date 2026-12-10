@@ -3506,8 +3506,7 @@ do_create() {
     center_in_box "$brand"
     echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   fi
-  echo -e "${GREY}Just input a number for Limit IP${RESET}"
-  echo -e "${GREY}0 for No Limit${RESET}"
+  echo -e "${GREY}Limit: 2 = 2 IP, 2/3 = 2 IP + 3 PID, 0/kosong = tanpa batas${RESET}"
   echo -e "${GREY}Press CTRL+C for CANCEL${RESET}"
   echo ""
   local user pass limit_ip limit_pid days
@@ -3534,19 +3533,19 @@ do_create() {
     if command -v openssl >/dev/null 2>&1; then pass=$(openssl rand -base64 12 2>/dev/null | tr -dc 'a-zA-Z0-9' | head -c 8); else pass=$(head -c 32 /dev/urandom 2>/dev/null | tr -dc 'a-zA-Z0-9' | head -c 8); fi
     [ -z "$pass" ] && pass="Pass$(date +%s | tail -c 5)"
   fi
+  # satu pertanyaan: "N" = limit IP saja, "N/M" = limit IP + limit PID
+  local lim_in
   while true; do
-    printf "${CYAN}%-14s: ${RESET}" "Limit (IP)"
-    read -r limit_ip || { limit_ip=0; break; }
-    [ -z "$limit_ip" ] && limit_ip=0
-    if [[ "$limit_ip" =~ ^[0-9]+$ ]]; then break; fi
-    echo -e "${RED}Limit harus angka (0=unlimited)${RESET}"
-  done
-  while true; do
-    printf "${CYAN}%-14s: ${RESET}" "Limit (PID)"
-    read -r limit_pid || { limit_pid=0; break; }
-    [ -z "$limit_pid" ] && limit_pid=0
-    if [[ "$limit_pid" =~ ^[0-9]+$ ]]; then break; fi
-    echo -e "${RED}Limit PID harus angka (0=unlimited)${RESET}"
+    printf "${CYAN}%-14s: ${RESET}" "Limit (IP/PID)"
+    read -r lim_in || { lim_in=0; break; }
+    lim_in=${lim_in// /}
+    case "$lim_in" in
+      ""|0) limit_ip=0; limit_pid=0; break ;;
+      */*)  limit_ip=${lim_in%%/*}; limit_pid=${lim_in##*/} ;;
+      *)    limit_ip=$lim_in;        limit_pid=0 ;;
+    esac
+    if [[ "$limit_ip" =~ ^[0-9]+$ ]] && [[ "$limit_pid" =~ ^[0-9]+$ ]]; then break; fi
+    echo -e "${RED}Format: angka (limit IP) atau IP/PID, 0 = tanpa batas${RESET}"
   done
   while true; do
     printf "${CYAN}%-14s: ${RESET}" "Expired (day)"
@@ -3844,23 +3843,38 @@ do_edit_limit() {
   local user
   user=$(_pick_user_by_number "$num")
   [ -z "$user" ] && { echo -e "${RED}Nomor tidak ada${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; }
-  local cur
+  local cur curpid nlim nip npid
   cur=$(ssh_get_field "$user" 4 2>/dev/null || echo 0)
-  echo -e "${DIM}Limit sekarang: $cur${RESET}"
-  echo -ne "${CYAN}Limit baru (0=unlimited): ${RESET}"
+  curpid=$(_ssh_pidlimit "$user" 2>/dev/null); [ -z "$curpid" ] && curpid=0
+  echo -e "${DIM}Limit sekarang: ${cur} IP / ${curpid} PID${RESET}"
+  echo -ne "${CYAN}Limit baru (N atau N/M, 0=tak terbatas): ${RESET}"
   read -r nlim
-  [[ "$nlim" =~ ^[0-9]+$ ]] || { echo -e "${RED}Harus angka${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; }
-  ssh_set_field "$user" 4 "$nlim" 2>/dev/null || true
-  echo "[$(date '+%Y-%m-%d %H:%M:%S')] ssh limit $user $cur -> $nlim" >> "$LOG" 2>/dev/null || true
-  echo -e "${GREEN}Limit $user: $cur -> $nlim${RESET}"
+  nlim=${nlim// /}
+  case "$nlim" in
+    ""|0) nip=0; npid=0 ;;
+    */*)  nip=${nlim%%/*}; npid=${nlim##*/} ;;
+    *)    nip=$nlim;        npid=$curpid ;;
+  esac
+  { [[ "$nip" =~ ^[0-9]+$ ]] && [[ "$npid" =~ ^[0-9]+$ ]]; } || { echo -e "${RED}Harus angka atau N/M${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; }
+  ssh_set_field "$user" 4 "$nip" 2>/dev/null || true
+  _ssh_pidlimit_set "$user" "$npid" 2>/dev/null || true
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] ssh limit $user ${cur}/${curpid} -> ${nip}/${npid}" >> "$LOG" 2>/dev/null || true
+  echo -e "${GREEN}Limit $user: ${cur}/${curpid} -> ${nip}/${npid} (IP/PID)${RESET}"
   echo -ne "${GREY}Enter...${RESET}"; read -r _
 }
 
 do_edit_limit_all() {
-  echo -ne "${CYAN}Set limit IP semua user (0=unlimited): ${RESET}"
+  local nlim nip npid
+  echo -ne "${CYAN}Set limit semua user (N atau N/M, 0=tak terbatas): ${RESET}"
   read -r nlim
-  [[ "$nlim" =~ ^[0-9]+$ ]] || { echo -e "${RED}Harus angka${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; }
-  echo -ne "${YELLOW}Yakin ubah semua ke $nlim ? [y/N]: ${RESET}"
+  nlim=${nlim// /}
+  case "$nlim" in
+    ""|0) nip=0; npid=0 ;;
+    */*)  nip=${nlim%%/*}; npid=${nlim##*/} ;;
+    *)    nip=$nlim;        npid=0 ;;
+  esac
+  { [[ "$nip" =~ ^[0-9]+$ ]] && [[ "$npid" =~ ^[0-9]+$ ]]; } || { echo -e "${RED}Harus angka atau N/M${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; }
+  echo -ne "${YELLOW}Yakin ubah semua ke ${nip} IP / ${npid} PID ? [y/N]: ${RESET}"
   read -r yn; case "$yn" in y|Y|yes|YES) ;; *) return 0;; esac
   local tmp
   tmp=$(mktemp)
@@ -3868,15 +3882,18 @@ do_edit_limit_all() {
   [ -f "$db_lock" ] || touch "$db_lock" 2>/dev/null || true
   (
     flock -x 200
-    awk -F'|' -v OFS='|' -v v="$nlim" '$1!="" && $1!~/^#/{$4=v}1' "$DB" > "$tmp" 2>/dev/null && cat "$tmp" > "$DB" 2>/dev/null
+    awk -F'|' -v OFS='|' -v v="$nip" '$1!="" && $1!~/^#/{$4=v}1' "$DB" > "$tmp" 2>/dev/null && cat "$tmp" > "$DB" 2>/dev/null
     chmod 600 "$DB" 2>/dev/null || true
   ) 200>"$db_lock" 2>/dev/null || {
-    awk -F'|' -v OFS='|' -v v="$nlim" '$1!="" && $1!~/^#/{$4=v}1' "$DB" > "$tmp" 2>/dev/null && cat "$tmp" > "$DB" 2>/dev/null
+    awk -F'|' -v OFS='|' -v v="$nip" '$1!="" && $1!~/^#/{$4=v}1' "$DB" > "$tmp" 2>/dev/null && cat "$tmp" > "$DB" 2>/dev/null
     chmod 600 "$DB" 2>/dev/null || true
   }
   rm -f "$tmp" 2>/dev/null || true
-  echo "[$(date '+%Y-%m-%d %H:%M:%S')] ssh limit all -> $nlim" >> "$LOG" 2>/dev/null || true
-  echo -e "${GREEN}Semua limit di-set $nlim${RESET}"
+  while IFS='|' read -r _u _rest; do
+    [ -n "$_u" ] && case "$_u" in \#*) ;; *) _ssh_pidlimit_set "$_u" "$npid" 2>/dev/null || true ;; esac
+  done < "$DB"
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] ssh limit all -> $nip/$npid" >> "$LOG" 2>/dev/null || true
+  echo -e "${GREEN}Semua limit di-set ${nip} IP / ${npid} PID${RESET}"
   echo -ne "${GREY}Enter...${RESET}"; read -r _
 }
 
@@ -4007,8 +4024,8 @@ while true; do
   center_in_box "UTILITIES"
   printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "10.) Check Config"
   printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "11.) Recovery"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "12.) Edit Limit IP"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "13.) Edit Limit IP All"
+  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "12.) Edit Limit (IP/PID)"
+  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "13.) Edit Limit (IP/PID) All"
   printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "14.) Back to Menu"
   printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "x.) Exit"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
