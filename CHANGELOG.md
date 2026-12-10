@@ -1,3 +1,31 @@
+## v2026.12.11b — IP klien Xray nyata: PROXY protocol 443 + X-Real-IP dari mux
+
+Gejala: menu "check user login" tidak menampilkan IP walau akun sedang dipakai.
+
+Sebab: nginx `stream { listen 443; ssl_preread on; }` meneruskan TCP ke
+`127.0.0.1:9443/8444` tanpa PROXY protocol, sehingga nginx HTTP melihat peer
+`127.0.0.1`; `X-Forwarded-For` ke Xray juga `127.0.0.1`, dan Xray **membuang
+loopback** dari OnlineMap -> `statsonlineiplist` kosong dan log berisi `from 127.0.0.1`.
+
+Perbaikan:
+
+- blok `stream 443`: `proxy_protocol on;`; listener `127.0.0.1:9443` dan
+  `127.0.0.1:8444` memakai parameter `proxy_protocol`.
+- `conf.d/mytunnel-realip.conf`: `$cf_ip` diambil berurutan dari
+  `$proxy_protocol_addr` (stream 443) -> `$http_x_real_ip` (mux lokal) ->
+  `$remote_addr` (koneksi langsung 8443, sudah real_ip Cloudflare).
+  `X-Forwarded-For: $cf_ip` diteruskan ke Xray (WS/HTTPUpgrade/XHTTP dan kini
+  gRPC lewat `grpc_set_header`).
+- `mytunnel-httpmux.py` (:80) menyisipkan `X-Real-IP` + `X-Forwarded-For` IP klien
+  asli ke request yang diteruskan ke nginx (header kiriman klien dibuang dulu).
+- hitung IP online dari **Stats API tidak lagi difilter `lastSeen`**: isi OnlineMap
+  hanya sesi yang masih hidup, jadi sesi lama (>90 detik) tidak boleh dibuang.
+  Fallback `access.log` tetap memakai jendela `ONLINE_WINDOW` (90 detik).
+
+Verifikasi live: klien VMess lewat `:443` (TLS) dan `:80` (plain) -> `access.log`
+Xray mencatat IP publik klien, `statsonlineiplist` berisi `{"ips":{"43.128.104.92":...}}`,
+`_xray_online_ips suneku` => `43.128.104.92`, `_xray_online_cnt` => 1.
+
 ## v2026.12.11 — README hanya instalasi, versi diseragamkan
 
 - README kini hanya berisi versi + satu perintah instalasi.

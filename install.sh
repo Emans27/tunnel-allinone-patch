@@ -892,7 +892,7 @@ _xray_online_ips_api() {          # stdin: email per baris -> IP online (API)
   while IFS= read -r em; do
     [ -n "$em" ] || continue
     timeout 6 "$(_xray_bin)" api statsonlineiplist -s "$port" -email "$em" 2>/dev/null \
-      | python3 "$ONLINE_PY" api --window "$ONLINE_WINDOW" 2>/dev/null
+      | python3 "$ONLINE_PY" api --window 0 2>/dev/null
   done
 }
 
@@ -1092,13 +1092,13 @@ def cmd_api(args):
     raw = data.get("ips")
     if isinstance(raw, dict):                 # statsonlineiplist -email
         for ip, seen in raw.items():
-            if seen is None or int(seen) >= now - args.window:
+            if args.window <= 0 or seen is None or int(seen) >= now - args.window:
                 pairs.append((data.get("name", "").split(">>>")[1]
                               if ">>>" in data.get("name", "") else "", ip))
     elif isinstance(data.get("users"), list):  # statsonlineiplist -all
         for u in data["users"]:
             for e in u.get("ips") or []:
-                if int(e.get("lastSeen") or 0) >= now - args.window:
+                if args.window <= 0 or int(e.get("lastSeen") or 0) >= now - args.window:
                     pairs.append((u.get("email", ""), e.get("ip", "")))
     if args.with_email:
         seen = set()
@@ -7656,8 +7656,14 @@ real_ip_recursive on;
 # Setelah real_ip, $remote_addr SUDAH IP klien -> map ini tidak mempercayai
 # header apa pun dari klien langsung.
 log_format realip '$remote_addr - $cf_ip [$time_local] "$request" $status $body_bytes_sent "$http_user_agent"';
-map $remote_addr $cf_ip {
-  default $remote_addr;
+# Sumber IP klien, berurutan:
+#   1) PROXY protocol dari nginx stream 443 (backend 9443/8444, peer 127.0.0.1)
+#   2) X-Real-IP dari mux lokal (httpmux :80 / tlsmux), peer 127.0.0.1
+#   3) $remote_addr (koneksi langsung ke 8443; sudah ditulis ulang real_ip CF)
+map "$remote_addr|$proxy_protocol_addr|$http_x_real_ip" $cf_ip {
+  "~^127\.0\.0\.1\|(?<pp>[0-9a-fA-F.:]+)\|"   $pp;
+  "~^127\.0\.0\.1\|\|(?<mx>[0-9a-fA-F.:]+)$"  $mx;
+  default                                        $remote_addr;
 }
 access_log /var/log/nginx/access.log realip;
 REALIP_EOF
@@ -7722,21 +7728,33 @@ $http_listens
   # gRPC also on plain HTTP (h2c) for :80/:8080 fallback — allow gun via 80
   location ~ ^/vmess/.* {
     grpc_pass grpc://127.0.0.1:10011;
+    grpc_set_header X-Forwarded-For $cf_ip;
+    grpc_set_header X-Real-IP $cf_ip;
   }
   location ~ ^/vless/.* {
     grpc_pass grpc://127.0.0.1:10012;
+    grpc_set_header X-Forwarded-For $cf_ip;
+    grpc_set_header X-Real-IP $cf_ip;
   }
   location ~ ^/trojan/.* {
     grpc_pass grpc://127.0.0.1:10013;
+    grpc_set_header X-Forwarded-For $cf_ip;
+    grpc_set_header X-Real-IP $cf_ip;
   }
   location = /vmess.Tun {
     grpc_pass grpc://127.0.0.1:10011;
+    grpc_set_header X-Forwarded-For $cf_ip;
+    grpc_set_header X-Real-IP $cf_ip;
   }
   location = /vless.Tun {
     grpc_pass grpc://127.0.0.1:10012;
+    grpc_set_header X-Forwarded-For $cf_ip;
+    grpc_set_header X-Real-IP $cf_ip;
   }
   location = /trojan.Tun {
     grpc_pass grpc://127.0.0.1:10013;
+    grpc_set_header X-Forwarded-For $cf_ip;
+    grpc_set_header X-Real-IP $cf_ip;
   }
 
   location / {
@@ -7781,22 +7799,34 @@ $https_listens
   # gRPC - wajib http2, path /<serviceName>/Tun (client pakai mode gun)
   location ~ ^/vmess/.* {
     grpc_pass grpc://127.0.0.1:10011;
+    grpc_set_header X-Forwarded-For $cf_ip;
+    grpc_set_header X-Real-IP $cf_ip;
   }
   location ~ ^/vless/.* {
     grpc_pass grpc://127.0.0.1:10012;
+    grpc_set_header X-Forwarded-For $cf_ip;
+    grpc_set_header X-Real-IP $cf_ip;
   }
   location ~ ^/trojan/.* {
     grpc_pass grpc://127.0.0.1:10013;
+    grpc_set_header X-Forwarded-For $cf_ip;
+    grpc_set_header X-Real-IP $cf_ip;
   }
   # fallback exact serviceName tanpa trailing (beberapa client)
   location = /vmess.Tun {
     grpc_pass grpc://127.0.0.1:10011;
+    grpc_set_header X-Forwarded-For $cf_ip;
+    grpc_set_header X-Real-IP $cf_ip;
   }
   location = /vless.Tun {
     grpc_pass grpc://127.0.0.1:10012;
+    grpc_set_header X-Forwarded-For $cf_ip;
+    grpc_set_header X-Real-IP $cf_ip;
   }
   location = /trojan.Tun {
     grpc_pass grpc://127.0.0.1:10013;
+    grpc_set_header X-Forwarded-For $cf_ip;
+    grpc_set_header X-Real-IP $cf_ip;
   }
 
   location / {
@@ -10860,6 +10890,16 @@ def handle_client(conn, addr):
                         _s.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 30)
                         _s.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 8)
                     except: pass
+                # Sisipkan IP klien asli untuk nginx; hanya dipercaya bila peer
+                # loopback (lihat map di conf.d/mytunnel-realip.conf). Header dari
+                # klien dibuang dulu supaya tidak bisa dipalsukan.
+                if data.startswith((b"GET ", b"POST ", b"PATCH ", b"PUT ", b"HEAD ", b"OPTIONS ")):
+                    _line, _sep, _rest = data.partition(b"\r\n")
+                    _keep = [ln for ln in _rest.split(b"\r\n")
+                             if not ln.lower().startswith((b"x-real-ip:", b"x-forwarded-for:"))]
+                    _ip = (addr[0] if isinstance(addr, tuple) else "127.0.0.1").encode()
+                    data = (_line + _sep + b"X-Real-IP: " + _ip + b"\r\n"
+                            + b"X-Forwarded-For: " + _ip + b"\r\n" + b"\r\n".join(_keep))
                 backend.sendall(data)
                 conn.settimeout(None); backend.settimeout(None)
                 log(f"{addr} forward to nginx {NGINX_BACKEND_PORT}")
@@ -12009,7 +12049,7 @@ lr_online_cnt(){    # $1 = email penuh Xray, mis. "sunek-vless@tunnel"
   py=$(lr_online_py) || { echo 0; return; }
   command -v python3 >/dev/null 2>&1 || { echo 0; return; }
   ips=$(timeout 6 xray api statsonlineiplist -s "$XRAY_API_ADDR" -email "$em" 2>/dev/null \
-        | python3 "$py" api --window "$LR_ONLINE_WINDOW" 2>/dev/null)
+        | python3 "$py" api --window 0 2>/dev/null)
   [ -n "$ips" ] || ips=$(python3 "$py" log --log "$XRAY_ACCESS_LOG" --window "$LR_ONLINE_WINDOW" \
         --tail-bytes "$LR_ONLINE_TAIL_BYTES" --email "$em" 2>/dev/null)
   printf '%s\n' "$ips" | awk 'NF' | sort -u | wc -l | tr -d ' '
@@ -19253,6 +19293,7 @@ stream {
     server {
         listen 443;
         ssl_preread on;
+        proxy_protocol on;
         proxy_pass \$tls443_backend;
         proxy_timeout 1h;
         proxy_connect_timeout 10s;
@@ -19334,7 +19375,7 @@ apply_grpc_8444_listener() {
 
 # gRPC-only: HTTP/2 murni, TANPA location WS. Target ALPN h2 / h2,http/1.1 dari :443.
 server {
-  listen 127.0.0.1:${NGINX_GRPC_8444_PORT} ssl http2;
+  listen 127.0.0.1:${NGINX_GRPC_8444_PORT} ssl http2 proxy_protocol;
 
   server_name ${srv_names};
 
@@ -19350,36 +19391,48 @@ server {
 
   location ~ ^/vmess/.* {
     grpc_pass grpc://127.0.0.1:10011;
+    grpc_set_header X-Forwarded-For $cf_ip;
+    grpc_set_header X-Real-IP $cf_ip;
     grpc_set_header Host \$host;
     grpc_read_timeout 3600s;
     grpc_send_timeout 3600s;
   }
   location ~ ^/vless/.* {
     grpc_pass grpc://127.0.0.1:10012;
+    grpc_set_header X-Forwarded-For $cf_ip;
+    grpc_set_header X-Real-IP $cf_ip;
     grpc_set_header Host \$host;
     grpc_read_timeout 3600s;
     grpc_send_timeout 3600s;
   }
   location ~ ^/trojan/.* {
     grpc_pass grpc://127.0.0.1:10013;
+    grpc_set_header X-Forwarded-For $cf_ip;
+    grpc_set_header X-Real-IP $cf_ip;
     grpc_set_header Host \$host;
     grpc_read_timeout 3600s;
     grpc_send_timeout 3600s;
   }
   location = /vmess.Tun {
     grpc_pass grpc://127.0.0.1:10011;
+    grpc_set_header X-Forwarded-For $cf_ip;
+    grpc_set_header X-Real-IP $cf_ip;
     grpc_set_header Host \$host;
     grpc_read_timeout 3600s;
     grpc_send_timeout 3600s;
   }
   location = /vless.Tun {
     grpc_pass grpc://127.0.0.1:10012;
+    grpc_set_header X-Forwarded-For $cf_ip;
+    grpc_set_header X-Real-IP $cf_ip;
     grpc_set_header Host \$host;
     grpc_read_timeout 3600s;
     grpc_send_timeout 3600s;
   }
   location = /trojan.Tun {
     grpc_pass grpc://127.0.0.1:10013;
+    grpc_set_header X-Forwarded-For $cf_ip;
+    grpc_set_header X-Real-IP $cf_ip;
     grpc_set_header Host \$host;
     grpc_read_timeout 3600s;
     grpc_send_timeout 3600s;
@@ -19500,7 +19553,7 @@ if not re.search(r'listen[ \t]+127\.0\.0\.1:%s[ \t]+ssl' % re.escape(port), s):
         m = re.search(r'^([ \t]*)listen[ \t]+443[ \t]+ssl[^\n]*\n', s, re.M)
     if m:
         indent = m.group(1)
-        s = s[:m.end()] + f'{indent}listen 127.0.0.1:{port} ssl;\n' + s[m.end():]
+        s = s[:m.end()] + f'{indent}listen 127.0.0.1:{port} ssl proxy_protocol;\n' + s[m.end():]
     else:
         # jangkar (c): server TLS utama yang punya ssl_certificate tapi tak punya listen
         sc = re.search(r'^([ \t]*)ssl_certificate[ \t]+', s, re.M)
@@ -19514,7 +19567,7 @@ if not re.search(r'listen[ \t]+127\.0\.0\.1:%s[ \t]+ssl' % re.escape(port), s):
         if ob is None:
             sys.exit('blok server ssl_certificate tak ditemukan')
         ind = ob.group(1)
-        s = s[:ob.end()] + f'{ind}listen 127.0.0.1:{port} ssl;\n' + s[ob.end():]
+        s = s[:ob.end()] + f'{ind}listen 127.0.0.1:{port} ssl proxy_protocol;\n' + s[ob.end():]
 # 9443 SENGAJA tanpa http2: klien WS menawarkan ALPN 'h2,http/1.1'; bila 9443
 # punya http2, nginx 1.18 membalas 400 dan WS mati. h2 untuk gRPC lewat 8443.
 # 2. WAJIB: hapus listen 443 / [::]:443 — blok stream ssl_preread yang mengambil 443.
