@@ -132,3 +132,58 @@ Fallback: kalau API gagal/kosong, IP dibaca dari **ekor** `access.log`
 (`daily`, `maxsize 50M`, `rotate 7`, `compress`, restart xray di postrotate) dan
 cron `/etc/cron.d/mytunnel-logrotate` menjalankannya tiap jam supaya file tidak
 membengkak di antara rotasi harian.
+
+## Limit IP / PID akun SSH
+
+Menu SSH → buat akun menanyakan dua limit:
+
+- `Limit (IP)` — jumlah **device** (IP unik) yang boleh online. 0 = tanpa batas.
+- `Limit (PID)` — jumlah **sesi/PID** sekaligus. 0 = tanpa batas.
+
+Penyimpanan: `Limit (IP)` = kolom 4 `db/ssh.txt`; `Limit (PID)` = sidecar
+`db/ssh_pidlimit.txt` (`user|limit_pid`) supaya format DB 5 kolom tidak berubah.
+
+Penegakan tiap menit (`/etc/cron.d/mytunnel` → `cron/limitip.sh`): device = IP unik
+(IPv6 /64, v4-mapped, tanpa loopback) + sesi tanpa IP; lock bila
+`device > limit_ip + LIMIT_GRACE` (default 1) atau `pid > limit_pid`. Aksi: sesi
+dibunuh per PID hasil pemetaan auth.log, `usermod -L`, status DB `locked`, lalu
+auto-unlock setelah `LOCK_MIN` menit.
+
+Sesi dibaca dari `auth.log` (`lib/ssh_sessions.py`), bukan dari pemilik proses: child
+dropbear-2019 berjalan sebagai root, jadi cara lama (`pgrep -u`) tidak pernah melihat
+sesinya. Sesi lewat mux WS (loopback) dihitung 1 device karena IP-nya tak terlihat.
+
+Setelan opsional `/etc/mytunnel/config/limit.conf`:
+
+```bash
+LIMIT_GRACE=1   # toleransi reconnect NAT sebelum lock
+LOCK_MIN=15     # menit sampai unlock otomatis (juga bisa lewat lock_time.conf)
+```
+
+## Backup & restore akun (SSH + Xray)
+
+`features/backup.sh` (`menu → 7/8`) membuat arsip **plus** JSON akun:
+
+- arsip `mytunnel-<ts>.zip` memuat `etc/mytunnel/export/accounts.json`, jadi restore
+  dari arsip saja sudah cukup untuk membangun ulang akun.
+- `mytunnel-accounts-<ts>-WIB.json` untuk dipulihkan di VPS lain.
+
+Restore akurat, bukan sekadar salin:
+
+- `db/*.txt` → `REPLACE` per protokol (akun yang tak ada di backup dibuang dari config).
+- user Linux: dibuat bila hilang, **password selalu disetel ulang**, expiry + status
+  lock/unlock disamakan, home dipastikan ada.
+- config Xray: client `<user>-<proto>@tunnel` disinkronkan ke 4 inbound (ws/grpc/hu/xh);
+  akun non-active tidak dimasukkan; client asing (bukan pola panel) dipertahankan.
+- setelah restore dijalankan **verifikasi**: jumlah akun, status sistem, expiry,
+  kelengkapan client. Ada selisih → pesan `[!] ...` dan exit non-zero.
+
+CLI non-interaktif:
+
+```bash
+bash /etc/mytunnel/features/backup.sh backup
+bash /etc/mytunnel/features/backup.sh restore-file /root/backup/mytunnel-<ts>.zip
+bash /etc/mytunnel/features/backup.sh restore-json-file /root/backup/mytunnel-accounts-<ts>-WIB.json
+python3 /etc/mytunnel/lib/accounts.py verify --db-dir /etc/mytunnel/db
+python3 /etc/mytunnel/lib/accounts.py export --out /root/backup/acc.json
+```

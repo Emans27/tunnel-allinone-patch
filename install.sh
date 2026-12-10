@@ -1177,6 +1177,600 @@ if __name__ == "__main__":
     sys.exit(main())
 __EMBED_EOF__
 chmod 755 "$ETC/lib/online_ips.py"
+cat > "$ETC/lib/ssh_sessions.py" << '__EMBED_EOF__'
+#!/usr/bin/env python3
+"""ssh_sessions.py - daftar sesi SSH/Dropbear: PID, user, IP asli.
+
+Dropbear-2019 di image ini TIDAK menurunkan hak ke user (semua child root),
+jadi `pgrep -u <user>` selalu kosong. User & IP diambil dari auth.log:
+
+  sshd[PID]: Accepted password for USER from IP port N
+  dropbear[PID]: Child connection from IP:PORT
+  dropbear[PID]: Password auth succeeded for 'USER'
+
+Hanya PID yang masih hidup yang dilaporkan (PID reuse dicek via /proc/PID/comm).
+Sesi lama yang auth-nya sudah keluar dari ekor log dicari lewat cmdline /proc.
+
+Keluaran: `PID<TAB>user<TAB>IP`, IP "-" bila loopback/unknown (mis. lewat mux
+WS). IPv6 dinormalkan ke prefix /64.
+
+Pemakaian: ssh_sessions.py [--user U] [--all] [--authlog PATH] [--tail-bytes N]
+"""
+import argparse
+import glob
+import ipaddress
+import os
+import re
+import sys
+
+AUTH = "/var/log/auth.log"
+
+RE_SSHD_AUTH = re.compile(
+    r"sshd\[(?P<pid>\d+)\]: Accepted \S+ for (?P<user>\S+) from (?P<ip>\S+) port \d+")
+RE_DROP_CHILD = re.compile(r"dropbear\[(?P<pid>\d+)\]: Child connection from (?P<ip>\S+)")
+RE_DROP_OK = re.compile(
+    r"dropbear\[(?P<pid>\d+)\]: (?:Password|Pubkey) auth succeeded for '(?P<user>[^']+)'")
+RE_SSHD_CMD = re.compile(r"^sshd: (?P<user>[A-Za-z0-9_.-]+)(?:@|$)")
+
+
+def norm_ip(src):
+    """IP -> string (IPv6 /64), atau None kalau loopback/unknown."""
+    src = src.strip()
+    if not src or src == "-":
+        return None
+    if src.startswith("[") and "]" in src:
+        src = src[1:src.index("]")]
+    elif src.count(":") == 1:                 # 1.2.3.4:5678
+        src = src.split(":", 1)[0]
+    elif src.count(":") >= 2:                 # 2001:db8::1:5678 / 2001:db8::1
+        head, _, tail = src.rpartition(":")
+        if tail.isdigit():
+            src = head
+    try:
+        a = ipaddress.ip_address(src)
+    except ValueError:
+        return None
+    if a.version == 4:
+        if a.is_loopback or a.is_unspecified or a.is_link_local:
+            return None
+        return str(a)
+    if a.ipv4_mapped:
+        return norm_ip(str(a.ipv4_mapped))
+    if a.is_loopback or a.is_unspecified or a.is_link_local:
+        return None
+    return str(ipaddress.ip_network((a, 64), strict=False))
+
+
+def alive(pid, names=("dropbear", "sshd")):
+    try:
+        base = f"/proc/{pid}"
+        with open(base + "/comm") as fh:
+            comm = fh.read().strip()
+        return comm in names or comm.startswith("dropbear") or comm.startswith("sshd")
+    except OSError:
+        return False
+
+
+def read_authlog(path, tail_bytes):
+    data = b""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, 2)
+            size = fh.tell()
+            fh.seek(max(0, size - tail_bytes))
+            data = fh.read()
+    except OSError:
+        return ""
+    return data.decode("utf-8", "replace")
+
+
+def pid_to_user_from_proc():
+    """Fallback: sesi sshd lama yang auth-nya sudah di luar ekor log."""
+    out = {}
+    for d in glob.glob("/proc/[0-9]*"):
+        try:
+            with open(os.path.join(d, "cmdline"), "rb") as fh:
+                cmd = fh.read().replace(b"\x00", b" ").decode("utf-8", "replace")
+        except OSError:
+            continue
+        m = RE_SSHD_CMD.match(cmd.strip())
+        if not m:
+            continue
+        pid = os.path.basename(d)
+        if alive(pid):
+            out[pid] = m.group("user")
+    return out
+
+
+def sessions(user=None, authlog=AUTH, tail_bytes=2 << 20):
+    text = read_authlog(authlog, tail_bytes)
+    ip_of, user_of = {}, {}
+    for line in text.splitlines():
+        m = RE_SSHD_AUTH.search(line)
+        if m:
+            ip_of[m.group("pid")] = norm_ip(m.group("ip"))
+            user_of[m.group("pid")] = m.group("user")
+            continue
+        m = RE_DROP_CHILD.search(line)
+        if m:
+            ip_of[m.group("pid")] = norm_ip(m.group("ip"))
+            continue
+        m = RE_DROP_OK.search(line)
+        if m:
+            user_of[m.group("pid")] = m.group("user")
+    for pid, u in pid_to_user_from_proc().items():
+        user_of.setdefault(pid, u)
+        ip_of.setdefault(pid, None)
+    rows = []
+    for pid, u in user_of.items():
+        if user and u != user:
+            continue
+        if not alive(pid):
+            continue
+        rows.append((int(pid), u, ip_of.get(pid) or "-"))
+    return sorted(rows)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--user")
+    ap.add_argument("--all", action="store_true")
+    ap.add_argument("--authlog", default=AUTH)
+    ap.add_argument("--tail-bytes", type=int, default=2 << 20)
+    a = ap.parse_args()
+    rows = sessions(None if a.all or not a.user else a.user, a.authlog, a.tail_bytes)
+    for pid, user, ip in rows:
+        print(f"{pid}\t{user}\t{ip}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+__EMBED_EOF__
+chmod 755 "$ETC/lib/ssh_sessions.py"
+cat > "$ETC/lib/accounts.py" << '__EMBED_EOF__'
+#!/usr/bin/env python3
+"""accounts.py - backup/restore akun SSH + Xray secara akurat (SSOT: db + sistem).
+
+Pemakaian:
+  accounts.py export  [--out FILE]            # JSON semua akun + verifikasi
+  accounts.py restore --db-dir DIR [--json F] [--restart]
+  accounts.py restore --json F [--restart]
+  accounts.py verify  [--db-dir DIR | --json F]
+
+Prinsip:
+  * db/*.txt = sumber kebenaran akun panel; sistem (Linux user, config Xray) dicek
+    dan diselaraskan, bukan sekadar disalin.
+  * restore bersifat REPLACE untuk protokol yang ada di sumber: akun yang tidak
+    ada di backup dibuang dari config Xray (orphan panel), akun non-active tidak
+    dimasukkan ke config.
+  * password SSH selalu di-set ulang dari backup (bukan "skip kalau user ada"),
+    expiry disamakan dengan shadow, status lock/unlock ikut backup.
+  * hasil restore diverifikasi dan diverifikasi ulang oleh `verify` (exit 1 bila
+    ada selisih) — bukan sekadar "selesai".
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+
+DB_DIR = "/etc/mytunnel/db"
+XRAY_CFG = "/usr/local/etc/xray/config.json"
+PID_SIDECAR = "ssh_pidlimit.txt"
+PROTOS = ("vmess", "vless", "trojan")
+TAGS = {p: (f"{p}-ws", f"{p}-grpc", f"{p}-hu", f"{p}-xh") for p in PROTOS}
+SYS_SKIP = {"root", "debian", "ubuntu", "admin", "lighthouse", "nobody", "sshd", "dropbear"}
+
+
+def sh(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
+# ── db ──────────────────────────────────────────────────────────────────────
+def read_db(directory=DB_DIR):
+    out = {"ssh": [], "vmess": [], "vless": [], "trojan": [], "pid": {}}
+    ssh_path = os.path.join(directory, "ssh.txt")
+    if os.path.exists(ssh_path):
+        for line in open(ssh_path, encoding="utf-8", errors="replace"):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            f = line.split("|")
+            f += [""] * (5 - len(f))
+            out["ssh"].append({"user": f[0], "password": f[1], "expiry": f[2] or "2099-01-01",
+                               "limit_ip": f[3] or "0", "status": f[4] or "active"})
+    for p in PROTOS:
+        path = os.path.join(directory, f"{p}.txt")
+        if not os.path.exists(path):
+            continue
+        for line in open(path, encoding="utf-8", errors="replace"):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            f = line.split("|")
+            f += [""] * (7 - len(f))
+            out[p].append({"user": f[0], "secret": f[1], "expiry": f[2] or "2099-01-01",
+                           "limit_ip": f[3] or "0", "quota": f[4] or "0",
+                           "used": f[5] or "0", "status": f[6] or "active"})
+    sside = os.path.join(directory, PID_SIDECAR)
+    if os.path.exists(sside):
+        for line in open(sside, encoding="utf-8", errors="replace"):
+            f = line.strip().split("|")
+            if len(f) >= 2 and f[1].isdigit():
+                out["pid"][f[0]] = int(f[1])
+    return out
+
+
+def read_json(path):
+    d = json.load(open(path, encoding="utf-8"))
+    out = {"ssh": [], "vmess": [], "vless": [], "trojan": [], "pid": {}}
+    for a in d.get("ssh") or []:
+        out["ssh"].append({"user": a.get("user", ""), "password": a.get("password", ""),
+                           "expiry": a.get("expiry") or "2099-01-01",
+                           "limit_ip": str(a.get("limit") or a.get("limit_ip") or 0),
+                           "status": a.get("status") or "active"})
+        if int(a.get("limit_pid") or 0) > 0:
+            out["pid"][a["user"]] = int(a["limit_pid"])
+    for p in PROTOS:
+        for a in d.get(p) or []:
+            out[p].append({"user": a.get("user", ""),
+                           "secret": a.get("secret") or a.get("uuid") or a.get("password") or "",
+                           "expiry": a.get("expiry") or "2099-01-01",
+                           "limit_ip": str(a.get("limit_ip") or 0), "quota": str(a.get("quota") or 0),
+                           "used": str(a.get("used") or 0), "status": a.get("status") or "active"})
+    return out
+
+
+# ── sistem ──────────────────────────────────────────────────────────────────
+def shadow_info(user):
+    """(status, expiry_iso) dari /etc/shadow + passwd -S."""
+    status, expiry = "NP", None
+    r = sh(["passwd", "-S", user])
+    if r.returncode == 0 and r.stdout.split():
+        flag = r.stdout.split()[1]
+        status = {"P": "active", "L": "locked", "NP": "nopass"}.get(flag, flag)
+    try:
+        for line in open("/etc/shadow", encoding="utf-8", errors="replace"):
+            f = line.rstrip("\n").split(":")
+            if f[0] == user and len(f) >= 8:
+                days = f[7].strip()
+                if days and days.isdigit():
+                    import datetime
+                    expiry = (datetime.date(1970, 1, 1) + datetime.timedelta(days=int(days))).isoformat()
+                break
+    except OSError:
+        pass
+    return status, expiry
+
+
+def sys_user_exists(user):
+    r = sh(["id", user])
+    return r.returncode == 0
+
+
+# ── xray ────────────────────────────────────────────────────────────────────
+def load_cfg(path=XRAY_CFG):
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def cfg_clients(cfg, proto):
+    found = {}
+    for ib in cfg.get("inbounds") or []:
+        if ib.get("tag") not in TAGS[proto]:
+            continue
+        for c in ((ib.get("settings") or {}).get("clients") or []):
+            em = c.get("email") or ""
+            if em:
+                found.setdefault(em, 0)
+                found[em] += 1
+    return found
+
+
+def apply_clients(cfg, proto, rows):
+    """Set clients semua inbound proto = akun active di rows (replace + prune)."""
+    secret_key = "password" if proto == "trojan" else "id"
+    allowed = {}
+    for r in rows:
+        if r["status"] != "active" or not r["user"] or not r["secret"]:
+            continue
+        allowed[f"{r['user']}-{proto}@tunnel"] = r["secret"]
+    pattern = re.compile(rf"^(.+)-{proto}@tunnel$")
+    changed = 0
+    for ib in cfg.get("inbounds") or []:
+        if ib.get("tag") not in TAGS[proto]:
+            continue
+        cur = (ib.get("settings") or {}).get("clients") or []
+        keep = []
+        seen = set()
+        for c in cur:
+            em = c.get("email") or ""
+            if em in allowed:
+                nc = {secret_key: allowed[em], "level": 0, "email": em}
+                keep.append(nc)
+                seen.add(em)
+            elif pattern.match(em):
+                pass          # orphan panel account -> dibuang
+            else:
+                keep.append(c)  # client asing (bukan pola panel) dipertahankan
+        for em, sec in allowed.items():
+            if em not in seen:
+                keep.append({secret_key: sec, "level": 0, "email": em})
+        ib.setdefault("settings", {})["clients"] = keep
+        changed += 1
+    return changed
+
+
+def write_cfg(cfg, path=XRAY_CFG):
+    tmp = path + ".tmp-accounts"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(cfg, fh, indent=2)
+        fh.write("\n")
+    shutil_mode = os.stat(path).st_mode & 0o777 if os.path.exists(path) else 0o644
+    os.chmod(tmp, shutil_mode)
+    os.replace(tmp, path)
+
+
+def xray_test(path=XRAY_CFG):
+    r = sh(["xray", "run", "-test", "-c", path])
+    return r.returncode == 0, (r.stdout + r.stderr).strip()
+
+
+# ── verify ──────────────────────────────────────────────────────────────────
+def verify(data, cfg=None, verbose=True):
+    problems = []
+    if cfg is None:
+        try:
+            cfg = load_cfg()
+        except (OSError, ValueError) as e:
+            return ["config Xray tak terbaca: %s" % e]
+
+    ssh_db = {r["user"]: r for r in data["ssh"] if r["user"]}
+    sys_rows = 0
+    for u, r in ssh_db.items():
+        if u in SYS_SKIP:
+            continue
+        if not sys_user_exists(u):
+            problems.append(f"SSH {u}: user Linux tidak ada")
+            continue
+        st, exp = shadow_info(u)
+        want = "locked" if r["status"] != "active" else "active"
+        if st != want:
+            problems.append(f"SSH {u}: status sistem={st} db={want}")
+        if exp and r["expiry"] and exp[:10] != r["expiry"][:10]:
+            # shadow menyimpan expiry+1 hari (berakhir 00:00), toleransi 1 hari
+            import datetime
+            try:
+                ok_exp = (datetime.date.fromisoformat(exp[:10])
+                          - datetime.timedelta(days=1)).isoformat() == r["expiry"][:10]
+            except ValueError:
+                ok_exp = False
+            if not ok_exp:
+                problems.append(f"SSH {u}: expiry sistem={exp} db={r['expiry']}")
+        sys_rows += 1
+
+    for p in PROTOS:
+        rows = [r for r in data[p] if r["user"]]
+        active = {f"{r['user']}-{p}@tunnel" for r in rows if r["status"] == "active"}
+        got = cfg_clients(cfg, p)
+        for em in sorted(active):
+            n = got.get(em, 0)
+            if n != 4:
+                problems.append(f"{p.upper()} {em}: client di {n}/4 inbound")
+        pattern = re.compile(rf"^(.+)-{p}@tunnel$")
+        db_users = {r["user"] for r in rows}
+        for em in got:
+            m = pattern.match(em)
+            if m and m.group(1) not in db_users:
+                problems.append(f"{p.upper()} {em}: client yatim di config (tak ada di db)")
+            if m and m.group(1) in db_users:
+                r = next(x for x in rows if x["user"] == m.group(1))
+                if r["status"] != "active":
+                    problems.append(f"{p.upper()} {em}: akun {r['status']} tapi masih di config")
+
+    if verbose:
+        print(f"ssh={len(ssh_db)} (sistem ok {sys_rows}) "
+              + " ".join(f"{p}={len([r for r in data[p] if r['user']])}" for p in PROTOS))
+        for p in problems[:20]:
+            print("  ! " + p)
+        print("RESULT:", "OK" if not problems else f"{len(problems)} masalah")
+    return problems
+
+
+def write_db(data, directory=DB_DIR):
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, "ssh.txt"), "w", encoding="utf-8") as fh:
+        for r in data["ssh"]:
+            if not r["user"]:
+                continue
+            fh.write("|".join([r["user"], r["password"] or "", r["expiry"] or "2099-01-01",
+                               str(r["limit_ip"] or 0), r["status"] or "active"]) + "\n")
+    for p in PROTOS:
+        with open(os.path.join(directory, f"{p}.txt"), "w", encoding="utf-8") as fh:
+            for r in data[p]:
+                if not r["user"]:
+                    continue
+                fh.write("|".join([r["user"], r["secret"] or "", r["expiry"] or "2099-01-01",
+                                   str(r["limit_ip"] or 0), str(r["quota"] or 0),
+                                   str(r["used"] or 0), r["status"] or "active"]) + "\n")
+    for f in ("ssh.txt", "vmess.txt", "vless.txt", "trojan.txt"):
+        try:
+            os.chmod(os.path.join(directory, f), 0o600)
+        except OSError:
+            pass
+
+
+# ── restore ─────────────────────────────────────────────────────────────────
+def restore_ssh(data):
+    ok = fail = 0
+    shell_ok = False
+    try:
+        shells = open("/etc/shells").read()
+        if "/bin/false" not in shells:
+            with open("/etc/shells", "a") as fh:
+                fh.write("/bin/false\n")
+    except OSError:
+        pass
+    shell_ok = True
+    for r in data["ssh"]:
+        u = r["user"]
+        if not u or u in SYS_SKIP:
+            continue
+        exp = r["expiry"] or "2099-01-01"
+        try:
+            import datetime
+            base = datetime.date.fromisoformat(exp[:10])
+            sys_exp = (base + datetime.timedelta(days=1)).isoformat()
+        except ValueError:
+            sys_exp = exp
+        if not sys_user_exists(u):
+            res = sh(["useradd", "-m", "-s", "/bin/false", "-e", sys_exp, u])
+            if res.returncode != 0:
+                print(f"  ! useradd gagal {u}: {res.stderr.strip()}")
+                fail += 1
+                continue
+        # password SELALU dikembalikan dari backup (jangan bergantung user lama)
+        if r["password"]:
+            res = sh(["chpasswd"], input=f"{u}:{r['password']}\n")
+            if res.returncode != 0:
+                print(f"  ! chpasswd gagal {u}: {res.stderr.strip()}")
+                fail += 1
+                continue
+        sh(["chage", "-E", sys_exp, u])
+        if r["status"] != "active":
+            sh(["usermod", "-L", u])
+        else:
+            sh(["usermod", "-U", u])
+        home = f"/home/{u}"
+        if not os.path.isdir(home):
+            sh(["mkdir", "-p", home])
+            sh(["chown", f"{u}:{u}", home])
+            sh(["chmod", "700", home])
+        ok += 1
+    return ok, fail
+
+
+def restore_xray(data):
+    cfg = load_cfg()
+    counts = {}
+    for p in PROTOS:
+        counts[p] = apply_clients(cfg, p, data[p])
+    write_cfg(cfg)
+    good, out = xray_test()
+    if not good:
+        return False, out
+    return True, " ".join(f"{p}:{counts[p]}" for p in PROTOS)
+
+
+def cmd_restore(args):
+    if args.json:
+        data = read_json(args.json)
+        src = args.json
+    else:
+        data = read_db(args.db_dir or DB_DIR)
+        src = args.db_dir or DB_DIR
+    print(f"[restore] sumber: {src}")
+    if args.json:                    # db/*.txt WAJIB ikut dipulihkan (SSOT panel)
+        write_db(data, args.db_dir or DB_DIR)
+        print(f"[db] ditulis ulang ke {args.db_dir or DB_DIR}")
+    ok, fail = restore_ssh(data)
+    print(f"[ssh] {ok} akun diselaraskan, {fail} gagal")
+    if args.no_xray:
+        xr_ok, info = True, "dilewati"
+    else:
+        xr_ok, info = restore_xray(data)
+    print(f"[xray] {'ok' if xr_ok else 'GAGAL'} {info}")
+    # sidecar limit PID
+    side = os.path.join(args.db_dir or DB_DIR, PID_SIDECAR)
+    if data["pid"]:
+        os.makedirs(os.path.dirname(side), exist_ok=True)
+        with open(side, "w", encoding="utf-8") as fh:
+            for u, v in sorted(data["pid"].items()):
+                if int(v) > 0:
+                    fh.write(f"{u}|{int(v)}\n")
+        os.chmod(side, 0o600)
+    problems = verify(data)
+    if args.restart and xr_ok:
+        sh(["systemctl", "restart", "xray"])
+    return 0 if (xr_ok and not problems and fail == 0) else 1
+
+
+def cmd_export(args):
+    data = read_db(args.db_dir or DB_DIR)
+    try:
+        cfg = load_cfg()
+    except (OSError, ValueError):
+        cfg = {}
+    problems = verify(data, cfg if cfg else None, verbose=False)
+    # gabungkan kebenaran sistem ke JSON supaya restore bisa diverifikasi
+    for r in data["ssh"]:
+        u = r["user"]
+        st, exp = shadow_info(u) if u and u not in SYS_SKIP else ("-", None)
+        r["sys_exists"] = sys_user_exists(u) if u else False
+        r["sys_status"] = st
+        r["sys_expiry"] = exp
+        r["limit_pid"] = int(data["pid"].get(u, 0))
+    doc = {
+        "meta": {
+            "script": "MyTunnel",
+            "created": __import__("datetime").datetime.now().isoformat(timespec="seconds"),
+            "count": {"ssh": len(data["ssh"])} | {p: len(data[p]) for p in PROTOS},
+            "verified": not problems,
+            "problems": problems[:50],
+        },
+        "ssh": data["ssh"],
+        "vmess": [dict(r, uuid=r["secret"]) for r in data["vmess"]],
+        "vless": [dict(r, uuid=r["secret"]) for r in data["vless"]],
+        "trojan": data["trojan"],
+        "xray_clients": {p: cfg_clients(cfg, p) for p in PROTOS} if cfg else {},
+    }
+    out = args.out
+    if out:
+        os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+        with open(out, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, indent=2)
+            fh.write("\n")
+        os.chmod(out, 0o600)
+        print(out)
+    else:
+        print(json.dumps(doc, indent=2))
+    return 0 if not problems else 0  # export tetap sukses; status ada di meta
+
+
+def cmd_verify(args):
+    data = read_json(args.json) if args.json else read_db(args.db_dir or DB_DIR)
+    problems = verify(data)
+    return 0 if not problems else 1
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    e = sub.add_parser("export")
+    e.add_argument("--out")
+    e.add_argument("--db-dir")
+    r = sub.add_parser("restore")
+    r.add_argument("--db-dir")
+    r.add_argument("--json")
+    r.add_argument("--restart", action="store_true")
+    r.add_argument("--no-xray", action="store_true")
+    v = sub.add_parser("verify")
+    v.add_argument("--db-dir")
+    v.add_argument("--json")
+    a = ap.parse_args()
+    if a.cmd == "export":
+        return cmd_export(a)
+    if a.cmd == "restore":
+        return cmd_restore(a)
+    return cmd_verify(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+__EMBED_EOF__
+chmod 755 "$ETC/lib/accounts.py"
 cat > "$ETC/lib/ssh_helpers.sh" << '__EMBED_EOF__'
 #!/bin/bash
 # mytunnel lib/ssh_helpers.sh - DB & user helpers (60 col, flock, no eval)
@@ -1287,7 +1881,7 @@ _days_left() {
 }
 
 ssh_create() {
-  local user="$1" pass="$2" days="$3" limit_ip="$4"
+  local user="$1" pass="$2" days="$3" limit_ip="$4" limit_pid="${5:-0}"
   _ensure_db
   [ -z "$user" ] && { echo -e "${RED}Username kosong${RESET}" >&2; return 2; }
   if ! validate_ssh_username "$user"; then
@@ -1305,6 +1899,7 @@ ssh_create() {
   [ "$days" -lt 1 ] && days=1
   [ "$days" -gt 3650 ] && days=3650
   [[ "$limit_ip" =~ ^[0-9]+$ ]] || limit_ip=0
+  [[ "$limit_pid" =~ ^[0-9]+$ ]] || limit_pid=0
   local expiry
   expiry=$(_expiry_date "$days")
   # system user create (or simulate in test mode)
@@ -1339,8 +1934,10 @@ ssh_create() {
     echo "$line" >> "$DB" 2>/dev/null
     chmod 600 "$DB" 2>/dev/null || true
   }
+  # limit PID: sidecar, bukan kolom DB (pembaca DB lama tetap 5 kolom)
+  _ssh_pidlimit_set "$user" "$limit_pid" 2>/dev/null || true
   # jangan log password
-  echo "[$(date '+%Y-%m-%d %H:%M:%S')] ssh create $user exp=$expiry limit_ip=$limit_ip" >> "$LOG" 2>/dev/null || true
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] ssh create $user exp=$expiry limit_ip=$limit_ip limit_pid=$limit_pid" >> "$LOG" 2>/dev/null || true
   # ZiVPN UDP: username SSH = password ZiVPN (diam bila zivpn tak terpasang)
   _zivpn_add "$user"
   return 0
@@ -1378,6 +1975,7 @@ ssh_delete() {
     chmod 600 "$DB" 2>/dev/null || true
   }
   rm -f "$tmp" 2>/dev/null || true
+  _ssh_pidlimit_del "$user" 2>/dev/null || true
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] ssh delete $user" >> "$LOG" 2>/dev/null || true
   # ZiVPN UDP: cabut username dari password list (jaga minimal "zivpn")
   _zivpn_del "$user"
@@ -1542,78 +2140,70 @@ print_account_info() {
   print_ssh_account_info "$@" 2>/dev/null || return $?
 }
 
-# Accurate online count: 1 HP = 1 (distinct inbound IP, not per-channel)
-# Counts distinct remote IPs of inbound sshd: user sessions; fallback to session count
-_ssh_online_cnt() {
-  local u="$1" cnt=0 pids ips
-  [ -z "$u" ] && echo 0 && return
-  if command -v pgrep >/dev/null 2>&1; then
-    # get session pids via pgrep -a (one per HP, multiplexed channels share pid)
-    pids=$(pgrep -a -u "$u" 2>/dev/null | grep -F "sshd: $u" 2>/dev/null | awk '{print $1}' | tr '\n' ',' | sed 's/,$//')
-    if [ -z "$pids" ]; then
-      # dropbear case or pgrep without -a
-      pids=$(pgrep -a -u "$u" 2>/dev/null | grep -E "dropbear|sshd: $u" 2>/dev/null | awk '{print $1}' | tr '\n' ',' | sed 's/,$//')
-    fi
-    if [ -n "$pids" ] && command -v ss >/dev/null 2>&1; then
-      # inbound only: local port is sshd/dropbear (22/90/444/10004) — excludes outbound forwards to 443/80
-      ips=$(ss -tnp 2>/dev/null | grep -E "$(echo "$pids" | tr ',' '|')" 2>/dev/null | awk '$4 ~ /:(22|90|444|10004)$/ {print $5}' | cut -d: -f1 | sort -u | tr '\n' ' ' 2>/dev/null)
-      ips=$(echo "$ips" | tr -s ' ' | sed 's/^ //;s/ $//')
-      # if only loopback (ws via nginx), count sessions not IPs — still 1 per session but deduped
-      if [ -n "$ips" ]; then
-        # if mixed, drop loopback so ws doesn't inflate
-        if echo "$ips" | grep -q -v '^127\.0\.0\.1$' 2>/dev/null; then
-          ips=$(echo "$ips" | tr ' ' '\n' | grep -v '^127\.0\.0\.1$' | sort -u | tr '\n' ' ' | sed 's/ $//')
-        fi
-        # handle case where ws only shows 127.0.0.1 — count distinct sessions (pgrep) but should be 1 per session; distinct IPs would be 1
-        if echo "$ips" | grep -q '^127\.0\.0\.1$' 2>/dev/null && [ "$(echo "$ips" | wc -w | tr -d ' ')" -eq 1 ]; then
-          cnt=$(echo "$pids" | tr ',' '\n' | grep -v '^$' | wc -l | tr -d ' ')
-          [ -n "$cnt" ] && echo "$cnt" && return
-        fi
-        cnt=$(echo "$ips" | wc -w | tr -d ' ')
-        [[ "$cnt" =~ ^[0-9]+$ ]] || cnt=0
-        # if ss gives 0 but pids exist (race), fallback to session count
-        if [ "$cnt" -eq 0 ]; then
-          cnt=$(echo "$pids" | tr ',' '\n' | grep -v '^$' | wc -l | tr -d ' ')
-        fi
-        echo "${cnt:-0}"
-        return
-      fi
-    fi
-    if [ -n "$pids" ]; then
-      cnt=$(echo "$pids" | tr ',' '\n' | grep -v '^$' | wc -l | tr -d ' ')
-      echo "${cnt:-0}"
-      return
-    fi
+# ── sesi SSH/Dropbear: PID + IP asli ────────────────────────────────────────
+# dropbear-2019 di image ini menjalankan child sebagai root, jadi `pgrep -u user`
+# selalu kosong dan ss tak bisa dipetakan ke user. Sumber kebenaran: auth.log
+# (lib/ssh_sessions.py). IP ternormalisasi: v6 -> /64, v4-mapped -> v4,
+# loopback/link-local dibuang. Sesi tanpa IP (lewat mux WS) = 1 device.
+SSH_SESS_PY="${SSH_SESS_PY:-$ETC/lib/ssh_sessions.py}"
+SSH_PID_DB="$ETC/db/ssh_pidlimit.txt"
+_ssh_sessions() {  # $1=user -> "pid<TAB>user<TAB>ip"
+  [ -n "${1:-}" ] || return 0
+  if command -v python3 >/dev/null 2>&1 && [ -r "$SSH_SESS_PY" ]; then
+    python3 "$SSH_SESS_PY" --user "$1" --authlog "${SSH_AUTHLOG:-/var/log/auth.log}" 2>/dev/null
   fi
-  if command -v ps >/dev/null 2>&1; then
-    cnt=$(ps -eo user,args 2>/dev/null | grep -F "sshd: $u" 2>/dev/null | grep -v grep | wc -l | tr -d ' ')
-    if [ -n "$cnt" ] && [ "$cnt" -gt 0 ] 2>/dev/null; then echo "$cnt"; return; fi
-  fi
-  if command -v who >/dev/null 2>&1; then
-    cnt=$(who 2>/dev/null | awk -v u="$u" '$1==u{c++} END{print c+0}')
-    echo "${cnt:-0}"
-    return
-  fi
-  echo 0
 }
-_ssh_online_ips() {
-  local u="$1" pids ips
-  [ -z "$u" ] && echo "" && return
-  if command -v pgrep >/dev/null 2>&1 && command -v ss >/dev/null 2>&1; then
-    pids=$(pgrep -a -u "$u" 2>/dev/null | grep -F "sshd: $u" 2>/dev/null | awk '{print $1}' | tr '\n' ',' | sed 's/,$//')
-    [ -z "$pids" ] && pids=$(pgrep -u "$u" 2>/dev/null | tr '\n' ',' | sed 's/,$//')
-    if [ -n "$pids" ]; then
-      ips=$(ss -tnp 2>/dev/null | grep -E "$(echo "$pids" | tr ',' '|')" 2>/dev/null | awk '$4 ~ /:(22|90|444|10004)$/ {print $5}' | cut -d: -f1 | sort -u | tr '\n' ' ' 2>/dev/null)
-      ips=$(echo "$ips" | tr -s ' ' | sed 's/^ //;s/ $//')
-      if echo "$ips" | grep -q -v '^127\.0\.0\.1$' 2>/dev/null; then
-        ips=$(echo "$ips" | tr ' ' '\n' | grep -v '^127\.0\.0\.1$' | sort -u | tr '\n' ' ' | sed 's/ $//')
-      fi
-      [ -n "$ips" ] && { echo "$ips"; return; }
-    fi
+_ssh_session_cnt() {
+  local n; n=$(_ssh_sessions "${1:-}" | awk 'NF' | wc -l)
+  [ "${n:-0}" -gt 0 ] && { echo "$n"; return; }
+  # fallback tanpa python3: hitung proses "sshd: user" (dropbear tak terhitung)
+  local m; m=$(ps -eo args --no-headers 2>/dev/null | grep -c "^sshd: ${1:-}@" 2>/dev/null)
+  echo "${m:-0}"
+}
+_ssh_unknown_cnt() {
+  local n; n=$(_ssh_sessions "${1:-}" | awk -F'\t' '$3=="-"' | wc -l); echo "${n:-0}"
+}
+_ssh_online_ips() {   # IP unik (tanpa loopback), dipisah spasi
+  local ips
+  ips=$(_ssh_sessions "${1:-}" | awk -F'\t' '$3!="-"{print $3}' | sort -u | paste -sd' ' -)
+  if [ -z "$ips" ]; then
+    ips=$(who 2>/dev/null | awk -v u="${1:-}" '$1==u{print $5}' | tr -d '()' | sort -u | paste -sd' ' -)
   fi
-  if command -v who >/dev/null 2>&1; then
-    who 2>/dev/null | awk -v u="$u" '$1==u{print $5}' | tr -d '()' | sort -u | tr '\n' ' ' | sed 's/^ //;s/ $//'
-  fi
+  printf '%s' "$ips"
+}
+_ssh_device_cnt() {   # device = IP unik + sesi tanpa IP (1 sesi = 1 device)
+  local uniq lo
+  uniq=$(_ssh_sessions "${1:-}" | awk -F'\t' '$3!="-"{print $3}' | awk 'NF' | sort -u | wc -l)
+  lo=$(_ssh_unknown_cnt "${1:-}")
+  echo $(( ${uniq:-0} + ${lo:-0} ))
+}
+_ssh_online_cnt() {   # tampilan: jumlah device (fallback jumlah sesi)
+  local n; n=$(_ssh_device_cnt "${1:-}")
+  [ "${n:-0}" -gt 0 ] || n=$(_ssh_session_cnt "${1:-}")
+  echo "${n:-0}"
+}
+# limit PID per user disimpan sidecar supaya db/ssh.txt tetap 5 kolom
+_ssh_pidlimit() { awk -F'|' -v u="${1:-}" '$1==u{print $2}' "$SSH_PID_DB" 2>/dev/null | head -1; }
+_ssh_pidlimit_set() {
+  local u="${1:-}" v="${2:-0}" tmp
+  [[ "$v" =~ ^[0-9]+$ ]] || v=0
+  [ -n "$u" ] || return 1
+  mkdir -p "$(dirname "$SSH_PID_DB")" 2>/dev/null || true
+  [ -f "$SSH_PID_DB" ] || : > "$SSH_PID_DB"
+  tmp=$(mktemp) || return 1
+  awk -F'|' -v u="$u" '$1!=u{print}' "$SSH_PID_DB" > "$tmp" 2>/dev/null || true
+  [ "$v" -gt 0 ] && printf '%s|%s\n' "$u" "$v" >> "$tmp"
+  ( flock -x 9; cat "$tmp" > "$SSH_PID_DB" ) 9>"$SSH_PID_DB.lock" 2>/dev/null || cat "$tmp" > "$SSH_PID_DB" 2>/dev/null || true
+  chmod 600 "$SSH_PID_DB" 2>/dev/null || true
+  rm -f "$tmp" 2>/dev/null || true
+}
+_ssh_pidlimit_del() {
+  local u="${1:-}" tmp
+  [ -n "$u" ] && [ -f "$SSH_PID_DB" ] || return 0
+  tmp=$(mktemp) || return 1
+  awk -F'|' -v u="$u" '$1!=u{print}' "$SSH_PID_DB" > "$tmp" 2>/dev/null || true
+  cat "$tmp" > "$SSH_PID_DB" 2>/dev/null || true
+  rm -f "$tmp" 2>/dev/null || true
 }
 
 # ==== ZiVPN UDP integration (password = username SSH) ====
@@ -2886,11 +3476,12 @@ _show_user_list_numbered() {
   if [ ! -s "$DB" ]; then
     printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "(belum ada user)"
   else
-    local user exp limit status days
+    local user exp limit status days pidl
     while IFS='|' read -r user _pass exp limit status; do
       [ -z "$user" ] && continue
       days=$(_days_left_calc "$exp")
-      printf -v _inner "%2d) %-16s exp:%-10s %3sd %-6s" "$i" "$user" "$exp" "$days" "$status"
+      pidl=$(_ssh_pidlimit "$user" 2>/dev/null); [ -z "$pidl" ] && pidl=0
+      printf -v _inner "%2d) %-13s exp:%-10s %3sd ip:%-2s pid:%-2s %-6s" "$i" "$user" "$exp" "$days" "${limit:-0}" "$pidl" "$status"
       printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "$_inner"
       i=$((i+1))
     done < <(_list_users_raw)
@@ -2919,7 +3510,7 @@ do_create() {
   echo -e "${GREY}0 for No Limit${RESET}"
   echo -e "${GREY}Press CTRL+C for CANCEL${RESET}"
   echo ""
-  local user pass limit_ip days
+  local user pass limit_ip limit_pid days
   while true; do
     printf "${CYAN}%-14s: ${RESET}" "Username"
     # guard EOF: stdin habis saat validasi username -> jangan `continue` (loop tak
@@ -2951,13 +3542,20 @@ do_create() {
     echo -e "${RED}Limit harus angka (0=unlimited)${RESET}"
   done
   while true; do
+    printf "${CYAN}%-14s: ${RESET}" "Limit (PID)"
+    read -r limit_pid || { limit_pid=0; break; }
+    [ -z "$limit_pid" ] && limit_pid=0
+    if [[ "$limit_pid" =~ ^[0-9]+$ ]]; then break; fi
+    echo -e "${RED}Limit PID harus angka (0=unlimited)${RESET}"
+  done
+  while true; do
     printf "${CYAN}%-14s: ${RESET}" "Expired (day)"
     read -r days || { days=30; break; }
     [ -z "$days" ] && days=30
     if [[ "$days" =~ ^[0-9]+$ ]] && [ "$days" -ge 1 ] && [ "$days" -le 3650 ]; then break; fi
     echo -e "${RED}Hari harus angka 1-3650${RESET}"
   done
-  if ssh_create "$user" "$pass" "$days" "$limit_ip" 2>&1; then
+  if ssh_create "$user" "$pass" "$days" "$limit_ip" "$limit_pid" 2>&1; then
     local exp
     exp=$(ssh_get_field "$user" 3 2>/dev/null || echo "-")
     print_ssh_account_info "$user" "$pass" "$exp" "$limit_ip" 2>/dev/null || true
@@ -10806,9 +11404,17 @@ __EMBED_EOF__
 chmod 755 "$ETC/cron/autoexpire.sh"
 cat > "$ETC/cron/limitip.sh" << '__EMBED_EOF__'
 #!/bin/bash
-# mytunnel cron/limitip.sh - cek IP unik per user tiap 1 menit, lock 15 menit jika lewat
+# mytunnel cron/limitip.sh - tegakkan limit IP/device + limit PID per akun SSH (tiap 1 menit)
+#
+# Sumber kebenaran sesi: lib/ssh_sessions.py (auth.log) karena child dropbear-2019
+# berjalan sebagai root -> `pgrep -u <user>` selalu kosong.
+# IP dinormalkan: IPv6 -> /64, v4-mapped -> IPv4, loopback/link-local dibuang.
+# Sesi yang IP-nya tak terlihat (lewat mux WS/loopback) dihitung 1 device.
+#
+# Limit per user: db/ssh.txt kolom 4 (limit_ip) + sidecar db/ssh_pidlimit.txt
+# (user|limit_pid). Nilai 0 = nonaktif.
 # shellcheck disable=SC1091,SC1090,SC2129
-set -e
+# sengaja TANPA set -u: lib yang di-source memakai variabel opsional
 BASE="${MYTUNNEL_PREFIX:-}"
 ETC="${BASE}/etc/mytunnel"
 DB="$ETC/db/ssh.txt"
@@ -10816,116 +11422,100 @@ LOG="${BASE}/var/log/mytunnel.log"
 STATE_DIR="${BASE}/var/lib/mytunnel/limit"
 for f in "$ETC/lib/ssh_helpers.sh" "$ETC/lib/colors.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
 
-_ensure_state() { mkdir -p "$STATE_DIR" 2>/dev/null || true; }
+LOCK_MIN=15; LIMIT_GRACE=1
+[ -f "$ETC/config/lock_time.conf" ] && . "$ETC/config/lock_time.conf" 2>/dev/null || true
+[ -f "$ETC/config/limit.conf" ] && . "$ETC/config/limit.conf" 2>/dev/null || true
+[[ "$LOCK_MIN" =~ ^[0-9]+$ ]] || LOCK_MIN=15
+[[ "$LIMIT_GRACE" =~ ^[0-9]+$ ]] || LIMIT_GRACE=1
 
-_get_user_ips() {
-  local user="$1"
-  local ips=""
-  if command -v ss >/dev/null 2>&1; then
-    local pids
-    # inbound sessions only via ps filter (sshd: user without [priv])
-    pids=$(ps -o pid= -o user= -o args= 2>/dev/null | awk -v u="$user" '$2==u && $3 ~ /^sshd:/ && $0 ~ "sshd: "u && $0 !~ /\[priv\]/ {print $1}' | tr '\n' ',' | sed 's/,$//') || true
-    [ -z "$pids" ] && pids=$(pgrep -u "$user" 2>/dev/null | tr '\n' ',' | sed 's/,$//') || true
-    if [ -n "$pids" ]; then
-      # inbound only: local port 22/90/444/10004
-      ips=$(ss -tnp 2>/dev/null | grep -E "$pids" 2>/dev/null | awk '$4 ~ /:(22|90|444|10004)$/ {print $5}' | cut -d: -f1 | sort -u | tr '\n' ' ' 2>/dev/null) || true
-      # hide loopback if mixed, but keep single loopback (ws)
-      if echo "$ips" | grep -q -v '^127\.0\.0\.1$' 2>/dev/null; then
-        ips=$(echo "$ips" | tr ' ' '\n' | grep -v '^127\.0\.0\.1$' | sort -u | tr '\n' ' ' | sed 's/ $//' 2>/dev/null) || true
-      fi
-    fi
-    if [ -z "$ips" ]; then
-      ips=$(who 2>/dev/null | awk -v u="$user" '$1==u{print $5}' | tr -d '()' | sort -u | tr '\n' ' ') || true
-    fi
-  else
-    ips=$(who 2>/dev/null | awk -v u="$user" '$1==u{print $5}' | tr -d '()' | sort -u | tr '\n' ' ') || true
-  fi
-  echo "$ips" | tr -s ' ' | sed 's/^ //;s/ $//'
+log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] limitip: $*" >> "$LOG" 2>/dev/null || true; }
+
+db_status() { # $1=user $2=status
+  local lock="$ETC/db/.ssh.lock" tmp
+  [ -f "$lock" ] || touch "$lock" 2>/dev/null || true
+  tmp=$(mktemp) || return 1
+  awk -F'|' -v OFS='|' -v u="$1" -v s="$2" 'BEGIN{done=0} $1==u && !done {$5=s; done=1} {print}' "$DB" > "$tmp" 2>/dev/null || true
+  ( flock -x 9; cat "$tmp" > "$DB" ) 9>"$lock" 2>/dev/null || cat "$tmp" > "$DB" 2>/dev/null || true
+  chmod 600 "$DB" 2>/dev/null || true
+  rm -f "$tmp" 2>/dev/null || true
 }
+
+unlock_user() { # $1=user
+  if [ -n "$BASE" ]; then
+    log "unlock $1 (TEST)"
+  else
+    usermod -U "$1" 2>/dev/null || true
+  fi
+  db_status "$1" active
+  rm -f "$STATE_DIR/$1.lock" 2>/dev/null || true
+  log "auto-unlock $1 setelah ${LOCK_MIN}m"
+}
+
+lock_user() { # $1=user $2=alasan $3=pids(spasi)
+  local u="$1" why="$2" pids="$3"
+  if [ -n "$BASE" ]; then
+    log "TEST lock $u: $why"
+  else
+    # kill per PID: child dropbear milik root, `pkill -u` tidak menyentuhnya
+    [ -n "$pids" ] && kill -TERM $pids 2>/dev/null || true
+    sleep 1
+    [ -n "$pids" ] && kill -KILL $pids 2>/dev/null || true
+    usermod -L "$u" 2>/dev/null || true
+  fi
+  touch "$STATE_DIR/$u.lock" 2>/dev/null || true
+  db_status "$u" locked
+  log "LOCK $u ($why) pids=[${pids:-}]"
+}
+
+# akun sistem yang tidak boleh disentuh
+_sys_deny() { case "$1" in root|debian|ubuntu|admin|lighthouse|sshd|dropbear|nobody) return 0;; esac; return 1; }
 
 main() {
-  _ensure_state
-  [ -f "$DB" ] || exit 0
+  mkdir -p "$STATE_DIR" 2>/dev/null || true
   [ -s "$DB" ] || exit 0
-  # shellcheck disable=SC2034
-  local user pass exp limit status
-  : "${pass:-}" "${exp:-}"  # read from DB but not needed in this path
-  while IFS='|' read -r user pass exp limit status; do
+  local now user pass exp limit status rest pid_limit pids ips devices sess_cnt why
+  now=$(date +%s)
+  while IFS='|' read -r user pass exp limit status rest; do
     [ -z "$user" ] && continue
-    [[ "$user" =~ ^# ]] && continue
-    [ "$status" = "locked" ] && {
-      # check if lock expired (LOCK_MIN from config, default 15)
-      local lockfile="$STATE_DIR/${user}.lock"
-      if [ -f "$lockfile" ]; then
-        local lock_time now diff
-        lock_time=$(stat -c %Y "$lockfile" 2>/dev/null || stat -f %m "$lockfile" 2>/dev/null || echo 0)
-        now=$(date +%s 2>/dev/null)
-        diff=$((now - lock_time))
-                local _lm=15; [ -f "$ETC/config/lock_time.conf" ] && . "$ETC/config/lock_time.conf" 2>/dev/null || true; _lm="${LOCK_MIN:-15}"; [[ "$_lm" =~ ^[0-9]+$ ]] || _lm=15
-        if [ "$diff" -ge $((_lm*60)) ]; then
-          # unlock
-          if [ -n "$BASE" ]; then
-            echo "[$(date '+%Y-%m-%d %H:%M:%S')] limitip: unlock $user (TEST)" >> "$LOG" 2>/dev/null || true
-          else
-            usermod -U "$user" 2>/dev/null || true
-          fi
-          # update DB status
-          local db_lock="$ETC/db/.ssh.lock"
-          [ -f "$db_lock" ] || touch "$db_lock" 2>/dev/null || true
-          local tmp
-          tmp=$(mktemp)
-          (
-            flock -x 200
-            awk -F'|' -v OFS='|' -v u="$user" '$1==u{$5="active"}1' "$DB" > "$tmp" 2>/dev/null && cat "$tmp" > "$DB" 2>/dev/null
-            chmod 600 "$DB" 2>/dev/null || true
-          ) 200>"$db_lock" 2>/dev/null || {
-            awk -F'|' -v OFS='|' -v u="$user" '$1==u{$5="active"}1' "$DB" > "$tmp" 2>/dev/null && cat "$tmp" > "$DB" 2>/dev/null
-            chmod 600 "$DB" 2>/dev/null || true
-          }
-          rm -f "$tmp" 2>/dev/null || true
-          rm -f "$lockfile" 2>/dev/null || true
-          # tampilkan LOCK_MIN sebenarnya (jangan hardcoded 15m — menyesatkan di log)
-          local _lm2=15; [ -f "$ETC/config/lock_time.conf" ] && . "$ETC/config/lock_time.conf" 2>/dev/null || true; _lm2="${LOCK_MIN:-15}"; [[ "$_lm2" =~ ^[0-9]+$ ]] || _lm2=15
-          echo "[$(date '+%Y-%m-%d %H:%M:%S')] limitip: auto-unlock $user after ${_lm2}m" >> "$LOG" 2>/dev/null || true
-        fi
+    case "$user" in \#*) continue ;; esac
+    _sys_deny "$user" && continue
+    pid_limit=$(_ssh_pidlimit "$user" 2>/dev/null); [[ "$pid_limit" =~ ^[0-9]+$ ]] || pid_limit=0
+
+    if [ "$status" = "locked" ]; then
+      local lockf="$STATE_DIR/$user.lock" ltm diff
+      if [ -f "$lockf" ]; then
+        ltm=$(stat -c %Y "$lockf" 2>/dev/null || echo 0)
+        diff=$((now - ltm))
+        [ "$diff" -ge $((LOCK_MIN * 60)) ] && unlock_user "$user"
       fi
       continue
-    }
-    # only check if limit >0
-    [[ "$limit" =~ ^[0-9]+$ ]] || limit=0
-    [ "$limit" -eq 0 ] && continue
-    local ips cnt
-    ips=$(_get_user_ips "$user")
-    [ -z "$ips" ] && continue
-    cnt=$(echo "$ips" | wc -w | tr -d ' ')
-    # grace +1 untuk reconnect (NAT ganti IP sesaat) - lock hanya jika melebihi limit+1
-    local _effective=$((limit + 1))
-    if [ "$cnt" -gt "$_effective" ] 2>/dev/null; then
-      echo "[$(date '+%Y-%m-%d %H:%M:%S')] limitip: $user melebihi limit ($cnt > $limit) ips=$ips" >> "$LOG" 2>/dev/null || true
-      if [ -n "$BASE" ]; then
-        echo "TEST limitip would lock $user" >> "$LOG" 2>/dev/null || true
-      else
-        pkill -u "$user" 2>/dev/null || true
-        usermod -L "$user" 2>/dev/null || true
-      fi
-      # set DB locked + lockfile timestamp
-      local db_lock="$ETC/db/.ssh.lock"
-      [ -f "$db_lock" ] || touch "$db_lock" 2>/dev/null || true
-      local tmp2
-      tmp2=$(mktemp)
-      (
-        flock -x 200
-        awk -F'|' -v OFS='|' -v u="$user" '$1==u{$5="locked"}1' "$DB" > "$tmp2" 2>/dev/null && cat "$tmp2" > "$DB" 2>/dev/null
-        chmod 600 "$DB" 2>/dev/null || true
-      ) 200>"$db_lock" 2>/dev/null || {
-        awk -F'|' -v OFS='|' -v u="$user" '$1==u{$5="locked"}1' "$DB" > "$tmp2" 2>/dev/null && cat "$tmp2" > "$DB" 2>/dev/null
-        chmod 600 "$DB" 2>/dev/null || true
-      }
-      rm -f "$tmp2" 2>/dev/null || true
-      touch "$STATE_DIR/${user}.lock" 2>/dev/null || true
     fi
+
+    [[ "$limit" =~ ^[0-9]+$ ]] || limit=0
+    [ "$limit" -eq 0 ] && [ "$pid_limit" -eq 0 ] && continue
+
+    local rows; rows=$(_ssh_sessions "$user" 2>/dev/null)
+    [ -n "$rows" ] || continue
+    pids=$(printf '%s\n' "$rows" | cut -f1 | paste -sd' ' -)
+    sess_cnt=$(printf '%s\n' "$rows" | awk 'NF' | wc -l)
+    ips=$(_ssh_online_ips "$user" 2>/dev/null)
+    devices=$(_ssh_device_cnt "$user" 2>/dev/null)
+    [[ "$devices" =~ ^[0-9]+$ ]] || devices=0
+    [[ "$sess_cnt" =~ ^[0-9]+$ ]] || sess_cnt=0
+
+    why=""
+    if [ "$limit" -gt 0 ] && [ "$devices" -gt $((limit + LIMIT_GRACE)) ]; then
+      why="device $devices > limit_ip $limit (+grace $LIMIT_GRACE)"
+    fi
+    if [ "$pid_limit" -gt 0 ] && [ "$sess_cnt" -gt "$pid_limit" ]; then
+      why="${why:+$why; }pid $sess_cnt > limit_pid $pid_limit"
+    fi
+    [ -n "$why" ] || continue
+    log "$user: $why ips=[${ips:-}]"
+    lock_user "$user" "$why" "$pids"
   done < "$DB"
 }
+
 main "$@"
 __EMBED_EOF__
 chmod 755 "$ETC/cron/limitip.sh"
@@ -14849,6 +15439,10 @@ export_accounts_json() { # $1=opsional path output; echo path ke stdout
   mkdir -p "$(dirname "$out")" 2>/dev/null || true
   domain=$(cat "$ETC/config/domain.txt" 2>/dev/null | tr -d ' \r\n'); [ -z "$domain" ] && domain="-"
   brand=$(cat "$ETC/config/brand.txt" 2>/dev/null | tr -d '\r\n'); [ -z "$brand" ] && brand="MyTunnel"
+  # jalur utama: lib/accounts.py (memverifikasi akun vs sistem + config Xray)
+  if command -v python3 >/dev/null 2>&1 && [ -r "$ETC/lib/accounts.py" ]; then
+    python3 "$ETC/lib/accounts.py" export --out "$out" >/dev/null 2>&1 && { printf '%s' "$out"; return 0; }
+  fi
   ssh_n=$(_count_db "$ETC/db/ssh.txt"); vm_n=$(_count_db "$ETC/db/vmess.txt")
   vl_n=$(_count_db "$ETC/db/vless.txt"); tr_n=$(_count_db "$ETC/db/trojan.txt")
   total=$((ssh_n + vm_n + vl_n + tr_n))
@@ -14945,6 +15539,16 @@ _json_to_db() { # $1=file json $2=proto $3=db target
 _restore_from_json() { # $1=file json
   local f="$1" p tdb ok=1 bin out
   local tmpd
+  # jalur utama: satu implementasi (accounts.py) yang menulis db + user Linux +
+  # config Xray lalu memverifikasi hasilnya.
+  if command -v python3 >/dev/null 2>&1 && [ -r "$ETC/lib/accounts.py" ]; then
+    echo -e "${DIM}Pulihkan akun (ssh + xray) via accounts.py...${RESET}"
+    python3 "$ETC/lib/accounts.py" restore --json "$f" 2>&1 || ok=0
+    [ -z "$BASE" ] && _do_restart 2>/dev/null || true
+    [ "$ok" -eq 0 ] && echo -e "${RED}Restore JSON TIDAK sepenuhnya cocok — lihat baris [!] di atas.${RESET}"
+    declare -f fh_log >/dev/null 2>&1 && fh_log "restore json $(basename "$f")" || true
+    return "$ok"
+  fi
   tmpd=$(mktemp -d)
   # 1) db/*.txt (tambah akun baru, baris lama yang user-nya tak ada tetap dipertahankan)
   for p in ssh vmess vless trojan; do
@@ -15045,6 +15649,13 @@ do_backup() {
   local ts arch tmp json
   ts=$(date +%Y%m%d-%H%M%S 2>/dev/null)
   echo -e "${DIM}Membuat backup...${RESET}"
+  # ekspor akun dulu ke etc/mytunnel/export/accounts.json supaya arsip saja
+  # (tanpa JSON terpisah) tetap bisa memulihkan akun secara utuh.
+  mkdir -p "$ETC/export" 2>/dev/null || true
+  if command -v python3 >/dev/null 2>&1 && [ -r "$ETC/lib/accounts.py" ]; then
+    python3 "$ETC/lib/accounts.py" export --out "$ETC/export/accounts.json" >/dev/null 2>&1 || true
+    chmod 600 "$ETC/export/accounts.json" 2>/dev/null || true
+  fi
   _backup_items
   tmp=$(mktemp -d)
   arch="$REAL_BACKUP_DIR/mytunnel-$ts.zip"
@@ -15178,7 +15789,9 @@ _restore_ssh() { # $1=dir hasil ekstrak
     [ -z "$exp" ] && exp="2099-01-01"
     [ -z "$status" ] && status="active"
     if _sys_user_exists "$user"; then
-      # sudah ada: hanya sinkronkan masa berlaku + status, jangan ganti password
+      # sudah ada: password TETAP disetel ulang dari arsip. Dulu di-skip, jadi
+      # user lama dengan password beda tidak bisa login setelah restore.
+      [ -n "${pass:-}" ] && printf '%s:%s\n' "$user" "$pass" | chpasswd 2>/dev/null || true
       chage -E "$exp" "$user" 2>/dev/null || usermod -e "$exp" "$user" 2>/dev/null || true
       if [ "$status" != "active" ]; then usermod -L "$user" 2>/dev/null || true; else usermod -U "$user" 2>/dev/null || true; fi
       echo "  skip $user (sudah ada, expiry disinkronkan)"
@@ -15279,6 +15892,9 @@ _apply_files() { # $1=dir hasil ekstrak
   fi
   [ -d "$dir/etc/mytunnel" ] && cp -a "$dir/etc/mytunnel/." "$ETC/" 2>/dev/null || true
   chmod 600 "$ETC/db"/*.txt 2>/dev/null || true
+  if [ ! -s "$ETC/db/ssh.txt" ] && [ -s "$ETC/export/accounts.json" ] && command -v python3 >/dev/null 2>&1; then
+    python3 "$ETC/lib/accounts.py" restore --json "$ETC/export/accounts.json" >/dev/null 2>&1 || true
+  fi
   [ -f "$dir/usr/local/etc/xray/config.json" ] && cp -f "$dir/usr/local/etc/xray/config.json" "$XRAY_CFG" 2>/dev/null || true
   for d in var/lib/mytunnel etc/zivpn etc/stunnel etc/openvpn opt/login-report; do
     [ -d "$dir/$d" ] || continue
@@ -15366,8 +15982,16 @@ _restore_apply() { # $1=arsip
   # 3) terapkan file + migrasi domain + akun
   _apply_files "$tmp"
   _domain_migrate "$tmp"
-  _restore_ssh "$tmp"
-  _xray_sync "$tmp"
+  # Pemulihan akun nyata: user Linux (password+expiry+lock) & client Xray
+  # diselaraskan dari db hasil restore, lalu diverifikasi. Fallback lama hanya
+  # dipakai bila python3/accounts.py tidak tersedia.
+  local acc_ok=1
+  if command -v python3 >/dev/null 2>&1 && [ -r "$ETC/lib/accounts.py" ]; then
+    python3 "$ETC/lib/accounts.py" restore --db-dir "$ETC/db" 2>&1 || acc_ok=0
+  else
+    _restore_ssh "$tmp"
+    _xray_sync "$tmp"
+  fi
 
   # 4) validasi config SEBELUM restart
   echo -e "${DIM}Validasi config...${RESET}"
@@ -15407,9 +16031,12 @@ _restore_apply() { # $1=arsip
   local ssh_n vm_n vl_n tr_n
   ssh_n=$(_count_db "$ETC/db/ssh.txt"); vm_n=$(_count_db "$ETC/db/vmess.txt")
   vl_n=$(_count_db "$ETC/db/vless.txt"); tr_n=$(_count_db "$ETC/db/trojan.txt")
+  if [ "${acc_ok:-1}" -eq 0 ]; then
+    echo -e "${RED}PERINGATAN: sinkronisasi akun tidak sepenuhnya cocok (lihat [!] di atas).${RESET}"
+  fi
   echo -e "${GREEN}Restore selesai: $(basename "$target")${RESET}"
   echo -e "${BLUE}┌─ Ringkasan ──────────────────────────────────────────────┐${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "SSH    : $ssh_n akun (${RESTORE_SUM_SSH_OK} dibuat, ${RESTORE_SUM_SSH_SKIP} skip, ${RESTORE_SUM_SSH_FAIL} gagal)"
+  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "SSH    : $ssh_n akun (akun sistem diselaraskan; lihat blok [restore]/[ssh] di atas)"
   printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "VMess  : $vm_n akun"
   printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "VLess  : $vl_n akun"
   printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "Trojan : $tr_n akun"
@@ -15485,6 +16112,10 @@ main() {
     url) _restore_from_url; return ;;
     export-json) export_accounts_json; return ;;
     restore-json) _restore_json_menu; return ;;
+    restore-file) # $2=arsip zip/tar.gz (non-interaktif, dipakai bot/otomasi)
+      [ -n "${2:-}" ] && [ -s "${2:-}" ] || { echo "usage: backup.sh restore-file <arsip>" >&2; return 2; }
+      _arsip_valid "$2" || { echo "Arsip tidak valid: $2" >&2; return 2; }
+      _restore_apply "$2"; return ;;
     restore-json-file) # $2=path json (non-interaktif, dipakai bot/otomasi)
       [ -n "${2:-}" ] && [ -s "${2:-}" ] || { echo "usage: backup.sh restore-json-file <file.json>" >&2; return 2; }
       _json_valid "$2" || { echo "JSON tidak valid" >&2; return 2; }

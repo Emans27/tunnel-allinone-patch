@@ -1,3 +1,63 @@
+## v2026.12.10b — limit IP/PID akun SSH + backup/restore akun yang benar-benar akurat
+
+### Limit IP / device dan limit PID untuk akun SSH
+
+Sebelumnya `cron/limitip.sh` mencari sesi dengan `pgrep -u <user>` + `ss`, padahal
+child **dropbear-2019 berjalan sebagai root** (`/usr/local/sbin/dropbear-2019 -p 90`)
+sehingga IP tidak pernah terdeteksi dan limit IP tidak pernah menegur siapa pun.
+Ditambah `cut -d: -f1` memotong IPv6 dan tidak ada grouping `/64`.
+
+Sekarang:
+
+- `lib/ssh_sessions.py` memetakan **PID → user → IP asli** dari `auth.log`
+  (`sshd[PID]: Accepted ... for USER from IP`, `dropbear[PID]: Child connection from IP`,
+  `dropbear[PID]: ... auth succeeded for 'USER'`), hanya PID yang masih hidup
+  (`/proc/PID/comm` dicek untuk menolak PID reuse).
+- IP dinormalkan lewat `lib/online_ips.py`: IPv6 → `/64`, `::ffff:a.b.c.d` → IPv4,
+  loopback/link-local dibuang. Sesi lewat mux WS (loopback) dihitung 1 device.
+- **Limit PID** per akun: sidecar `db/ssh_pidlimit.txt` (`user|limit_pid`), bukan kolom
+  baru di `db/ssh.txt` — semua pembaca DB lama tetap aman. Menu SSH kini menanyakan
+  `Limit (PID)` setelah `Limit (IP)` dan menampilkan kolom `ip:`/`pid:` di daftar user.
+- `cron/limitip.sh` (tiap menit): device = IP unik + sesi tanpa IP; lock bila
+  `device > limit_ip + LIMIT_GRACE` atau `pid > limit_pid`. Aksi: kill **per PID**
+  (bukan `pkill -u` yang tidak menyentuh child dropbear), `usermod -L`, status DB
+  `locked`, lockfile, log alasan + daftar IP/PID. Auto-unlock setelah `LOCK_MIN`.
+- `set -u` dibuang dari `limitip.sh`: lib yang di-source memakai variabel opsional,
+  dan sourcing di bawah `set -u` mematikan cron diam-diam.
+
+Diverifikasi live: dua sesi paralel untuk user `limit_pid=1` → `pid 2 > limit_pid 1`,
+kedua PID dibunuh, akun `-L`, DB `locked`; setelah `LOCK_MIN=1` akun aktif kembali dan
+login sukses lagi. User `limit_ip=2` dengan dua sesi dari IP sama tidak di-lock.
+
+### Backup / restore akun: SSH + Xray, akurat dan terverifikasi
+
+`lib/accounts.py` menjadi satu implementasi untuk ekspor, restore, dan verifikasi:
+
+- **Export** membaca `db/*.txt` lalu membandingkan dengan kenyataan sistem
+  (`/etc/passwd`, `/etc/shadow`, `passwd -S`, `chage`) dan config Xray. JSON memuat
+  `limit_pid`, `sys_exists`, `sys_status`, `sys_expiry`, daftar `problems`, dan
+  `meta.verified` — bukan sekadar dump DB.
+- **Arsip kini memuat `etc/mytunnel/export/accounts.json`**, jadi restore dari zip
+  saja (tanpa JSON terpisah) tetap memulihkan akun; kalau `db/*.txt` hilang,
+  `_apply_files` membangunnya dari JSON itu.
+- **Restore bersifat REPLACE** untuk protokol yang ada di sumber: akun yang tidak ada
+  di backup dibuang dari config Xray (orphan panel), akun non-active tidak dimasukkan.
+  Client dengan email di luar pola `<user>-<proto>@tunnel` (mis. buatan tool lain)
+  tetap dipertahankan.
+- **Password SSH selalu disetel ulang** dari backup. Dulu restore melewati user yang
+  sudah ada ("jangan ganti password"), jadi user lama tidak bisa login setelah restore.
+  Expiry disamakan (`chage -E`), status lock/unlock ikut backup, home dipastikan ada.
+- Restore JSON sekarang juga **menulis ulang `db/*.txt`** (sebelumnya hanya config
+  Xray + user Linux), lalu memverifikasi hasilnya dan exit non-zero bila ada selisih.
+- CLI baru `features/backup.sh restore-file <arsip>` (non-interaktif) dan
+  `restore-json-file <json>` yang sudah ada, plus `lib/accounts.py verify`.
+
+Diverifikasi live di VPS `43.133.36.16`: 4 akun SSH + 6 akun Xray (termasuk akun
+`locked`) → backup → semua user Linux, DB, dan client Xray dihapus total → restore
+arsip → DB identik, `verify RESULT: OK`, login password lama sukses untuk akun aktif
+dan ditolak untuk akun `locked`. Restore dari JSON saja juga diuji ulang dengan
+hasil sama (login `sunek`/`sunekk` sukses).
+
 ## v2026.12.10a — IP online per user via Xray Stats API (fallback access.log)
 
 Sumber IP online pindah dari parsing `access.log` ke **Xray Stats API**
