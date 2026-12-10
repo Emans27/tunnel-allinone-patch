@@ -18415,9 +18415,8 @@ Tidak memperbaiki tanpa menyelaraskan versi klien/server, jadi XHTTP dihapus.
 - TAHAP 8: SSH extra (Squid/UDPGW/OHP/OpenVPN/SlowDNS/UDP-Custom) exclusive 80/443
 __EMBED_EOF__
 chmod 644 "$ETC/CHANGELOG.md"
-cat > "$ETC/VERSION" << '__EMBED_EOF__'
-v1.10.5
-__EMBED_EOF__
+# VERSION di /etc/mytunnel dipakai manifest backup; jangan hardcode versi lama
+printf '%s\n' "${_mt_version:-unknown}" > "$ETC/VERSION"
 chmod 644 "$ETC/VERSION"
 cat > "$ETC/menu/doctor.sh" << '__EMBED_EOF__'
 #!/bin/bash

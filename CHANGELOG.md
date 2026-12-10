@@ -1,3 +1,10 @@
+## v2026.12.11 — README hanya instalasi, versi diseragamkan
+
+- README kini hanya berisi versi + satu perintah instalasi.
+- `VERSION` = v2026.12.11. Installer menulis `/etc/mytunnel/VERSION` dari versi
+  script (dulu hardcode v1.10.5, jadi manifest backup selalu melaporkan versi lama).
+- Manifest backup memakai versi yang sama dengan repo.
+
 ## v2026.12.11a — panduan restore hanya di bot (blok <pre> bisa disalin), JSON dihapus
 
 - Panduan restore **tidak lagi dicetak di terminal dan tidak lagi ditulis**
