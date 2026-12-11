@@ -1,3 +1,34 @@
+## v2026.12.11 (lanjutan) — auto-unlock multi-login: relock loop diperbaiki
+
+Gejala: akun Xray yang terkunci karena multi login tidak aktif kembali walau
+`7.) SET REDUCE/TIME -> 1.) Set Time Banned` sudah diatur (mis. 1 menit).
+
+Sebab: `cron/limitip_xray.sh` memutuskan lock dari window nginx **180 detik terakhir**.
+Saat cron meng-unlock akun, baris nginx 180 detik sebelumnya (dari device yang tadi
+memicu lock) masih ada di window, sehingga pada run yang sama/berikutnya akun
+langsung ter-lock lagi — akun terlihat "terkunci selamanya". Di versi yang terpasang
+sebelumnya, marker `.unlock` bahkan belum pernah ditulis/dibaca.
+
+Perbaikan:
+
+- `_unlock_expired` menulis `var/lib/mytunnel/state/limitip_<proto>_<user>.unlock`
+  berisi epoch saat unlock.
+- Pemeriksaan lock melewati user (`continue`) selama `WIN_SEC` (180 dtk) setelah
+  unlock, dan `win_start` di-clamp ke `unlock_ts+1` sehingga aktivitas pra-unlock
+  tidak dihitung lagi.
+- Saat lock, marker `.unlock` lama dihapus.
+- `_ensure_lockfiles`: akun yang sudah `locked` tanpa state file (lock manual /
+  file terhapus) dibuatkan state **sekarang**, jadi tetap terkunci `LOCK_MIN`
+  lalu auto-unlock (dulu tidak pernah unlock; sempat juga dibuat backdate yang
+  membuat lock manual lepas seketika).
+- Hitungan IP di window kini menerima IPv6 (`grep -cE '^[0-9a-fA-F:.]'`).
+- `limitip.sh` (SSH) memakai grace pasca-unlock yang sama (`ONLINE_WINDOW`).
+
+Diverifikasi di sandbox `MYTUNNEL_PREFIX`: lock (3 IP > limit 1 + grace) ->
+state 2 menit lalu -> **unlock** -> run berikutnya (log 3 IP masih di window)
+**tidak** lock ulang -> hapus marker `.unlock` -> lock lagi normal.
+Versi terpasang di VPS dijalankan ulang: tidak ada lock palsu, DB tetap `active`.
+
 ## v2026.12.11b — IP klien Xray nyata: PROXY protocol 443 + X-Real-IP dari mux
 
 Gejala: menu "check user login" tidak menampilkan IP walau akun sedang dipakai.

@@ -2464,6 +2464,12 @@ proto_lock() {
   [ "$cur_status" = "locked" ] && { echo -e "${YELLOW}$user sudah locked${RESET}"; return 0; }
   xray_del_client "$proto" "$user" 2>/dev/null || true
   proto_set_field "$proto" "$user" 7 "locked"
+  # WAJIB: mulai timer auto-unlock. Tanpa file state, limitip_xray.sh tidak punya
+  # acuan waktu -> akun terkunci selamanya (dulu hanya lock otomatis yang bikin).
+  local _sd="${MYTUNNEL_PREFIX:-}/var/lib/mytunnel/state"
+  [ -d "$(dirname "$_sd")" ] || _sd="/var/lib/mytunnel/state"
+  mkdir -p "$_sd" 2>/dev/null || true
+  touch "$_sd/limitip_${proto}_${user}.lock" 2>/dev/null || true
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] proto lock $proto $user" >> "$LOG" 2>/dev/null || true
   xray_reload 2>/dev/null || true
   echo -e "${GREEN}$user locked${RESET}"
@@ -3710,6 +3716,9 @@ do_lock() {
   [ -z "$user" ] && { echo -e "${RED}Nomor tidak ada${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; }
   if [ -z "$MYTUNNEL_PREFIX" ]; then usermod -L "$user" 2>/dev/null || true; pkill -u "$user" 2>/dev/null || true; fi
   ssh_set_field "$user" 5 "locked" 2>/dev/null || true
+  # state file WAJIB: cron limitip.sh butuh patokan waktu unlock
+  mkdir -p "${BASE:-}/var/lib/mytunnel/limit" 2>/dev/null || true
+  touch "${BASE:-}/var/lib/mytunnel/limit/$user.lock" 2>/dev/null || true
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] ssh lock $user" >> "$LOG" 2>/dev/null || true
   echo -e "${GREEN}$user di-lock + sesi di-kill${RESET}"
   echo -ne "${GREY}Enter...${RESET}"; read -r _
@@ -11505,6 +11514,7 @@ unlock_user() { # $1=user
   fi
   db_status "$1" active
   rm -f "$STATE_DIR/$1.lock" 2>/dev/null || true
+  date +%s > "$STATE_DIR/$1.unlock" 2>/dev/null || true
   log "auto-unlock $1 setelah ${LOCK_MIN}m"
 }
 
@@ -11520,6 +11530,7 @@ lock_user() { # $1=user $2=alasan $3=pids(spasi)
     usermod -L "$u" 2>/dev/null || true
   fi
   touch "$STATE_DIR/$u.lock" 2>/dev/null || true
+  rm -f "$STATE_DIR/$u.unlock" 2>/dev/null || true
   db_status "$u" locked
   log "LOCK $u ($why) pids=[${pids:-}]"
 }
@@ -11540,6 +11551,13 @@ main() {
 
     if [ "$status" = "locked" ]; then
       local lockf="$STATE_DIR/$user.lock" ltm diff
+      if [ ! -f "$lockf" ]; then
+        # Lock manual (menu) / state hilang: buat patokan waktu SEKARANG supaya
+        # akun tetap terkunci LOCK_MIN lalu auto-unlock (jangan backdate: itu
+        # membuat lock manual langsung dilepas pada run berikutnya).
+        touch "$lockf" 2>/dev/null || true
+        log "$user: state lock hilang, timer LOCK_MIN mulai dari sekarang"
+      fi
       if [ -f "$lockf" ]; then
         ltm=$(stat -c %Y "$lockf" 2>/dev/null || echo 0)
         diff=$((now - ltm))
@@ -11548,6 +11566,13 @@ main() {
       continue
     fi
 
+    # grace pasca-unlock: baris auth.log sesi yang baru dibunuh masih di window
+    local uf="$STATE_DIR/$user.unlock"
+    if [ -f "$uf" ]; then
+      local ut; ut=$(stat -c %Y "$uf" 2>/dev/null || echo 0)
+      [ $((now - ut)) -lt "${ONLINE_WINDOW:-90}" ] && continue
+      rm -f "$uf" 2>/dev/null || true
+    fi
     [[ "$limit" =~ ^[0-9]+$ ]] || limit=0
     [ "$limit" -eq 0 ] && [ "$pid_limit" -eq 0 ] && continue
 
@@ -13043,8 +13068,29 @@ WIN_SEC=180         # window join nginx<->xray (detik); 180s menahan reconnect/N
 NGINX_TAIL=4000     # baris nginx terakhir yang discan
 XRAY_TAIL=4000      # baris xray terakhir yang discan
 
+_ensure_lockfiles() {
+  # Akun locked tanpa state file (lock manual sebelum patch / file terhapus) akan
+  # terkunci selamanya. Buat sekarang supaya LOCK_MIN mulai dihitung dari sini.
+  local proto db user _a _b _c _d _e st f
+  for proto in vmess vless trojan; do
+    db="$ETC/db/${proto}.txt"
+    [ -f "$db" ] || continue
+    while IFS='|' read -r user _a _b _c _d _e st; do
+      [ -n "$user" ] || continue
+      [ "$st" = "locked" ] || continue
+      f="$STATE_DIR/limitip_${proto}_${user}.lock"
+      if [ ! -f "$f" ]; then
+        # backdate: lock tanpa state file dianggap waktunya sudah lewat
+        touch -d "@$(( $(date +%s) - LOCK_MIN*60 ))" "$f" 2>/dev/null || touch "$f" 2>/dev/null || true
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] limitip: state file dibuat untuk $proto $user (timer LOCK_MIN mulai)" >> "$LOG_FILE" 2>/dev/null || true
+      fi
+    done < "$db"
+  done
+}
+
 run_once() {
   mkdir -p "$STATE_DIR" 2>/dev/null || true
+  _ensure_lockfiles
   _unlock_expired
   [ -f "$XRAY_LOG" ] && [ -f "$NGINX_LOG" ] || return 0
 
@@ -13058,12 +13104,33 @@ run_once() {
       [ "$limit" -eq 0 ] && continue
       [ "$status" = "locked" ] && continue
 
+      # Habis auto-unlock: beri jeda WIN_SEC sebelum boleh lock lagi. Tanpa ini
+      # baris nginx 180 detik terakhir (dari device yang tadi bikin lock) langsung
+      # memicu lock ulang di detik yang sama -> akun tampak terkunci selamanya.
+      local unlock_f="$STATE_DIR/limitip_${proto}_${user}.unlock" skip_ts=0 now_s
+      [ -f "$unlock_f" ] && skip_ts=$(cat "$unlock_f" 2>/dev/null || echo 0)
+      [[ "$skip_ts" =~ ^[0-9]+$ ]] || skip_ts=0
+      now_s=$(date +%s)
+      if [ "$skip_ts" -gt 0 ] && [ $((now_s - skip_ts)) -lt "$WIN_SEC" ]; then
+        continue
+      fi
+
+      # grace pasca-unlock: baris nginx/xray lama masih ada di window WIN_SEC
+      local uf="$STATE_DIR/limitip_${proto}_${user}.unlock"
+      if [ -f "$uf" ]; then
+        local ut; ut=$(stat -c %Y "$uf" 2>/dev/null || echo 0)
+        [ $(( $(date +%s) - ut )) -lt "$WIN_SEC" ] && continue
+        rm -f "$uf" 2>/dev/null || true
+      fi
+
       # 1) window = SEKARANG mundur WIN_SEC, bukan baris xray terakhir user.
       #    Kalau acuannya baris terakhir yang basi, user yang sudah auto-unlock akan
       #    langsung ter-lock lagi di detik yang sama (relock loop -> terkunci selamanya).
       local win_start win_end
-      win_start=$(( $(date -u +%s) - WIN_SEC ))
-      win_end=$(date -u +%s)
+      win_end=$(( $(date -u +%s) ))
+      win_start=$(( win_end - WIN_SEC ))
+      # abaikan aktivitas sebelum waktu unlock terakhir
+      [ "$skip_ts" -gt "$win_start" ] && win_start=$(( skip_ts + 1 ))
       # hemat CPU: skip kalau user tak punya aktivitas sama sekali
       grep -qF "email: ${user}-${proto}@tunnel" <(tail -n "$XRAY_TAIL" "$XRAY_LOG" 2>/dev/null) || continue
 
@@ -13082,7 +13149,7 @@ run_once() {
           if (epoch == "" || epoch < 0) next
           if (epoch >= s && epoch <= e && $7 == p) print $1
         }' | sort -u)
-      cnt=$(printf '%s\n' "$ips" | grep -c '^[0-9]')
+      cnt=$(printf '%s\n' "$ips" | grep -cE '^[0-9a-fA-F:.]')
 
       [[ "$cnt" =~ ^[0-9]+$ ]] || cnt=0
       # grace hanya +1 IP di atas limit (limit=1 -> lock saat 2 IP unik).
@@ -13096,6 +13163,7 @@ run_once() {
         ) 200>"$db.lock" 2>/dev/null || awk -F'|' -v OFS='|' -v u="$user" '$1==u{$7="locked"}1' "$db" > /tmp/.li2.$$ 2>/dev/null && cat /tmp/.li2.$$ > "$db" 2>/dev/null
         chmod 600 "$db" 2>/dev/null || true
         touch "$STATE_DIR/limitip_${proto}_${user}.lock" 2>/dev/null || true
+        rm -f "$STATE_DIR/limitip_${proto}_${user}.unlock" 2>/dev/null || true
         echo "[$(date '+%Y-%m-%d %H:%M:%S')] limitip lock $proto $user ips=$cnt limit=$limit (nginx-join)" >> "$LOG_FILE" 2>/dev/null || true
         changed=1
       fi
@@ -13128,6 +13196,8 @@ _unlock_expired() {
           awk -F'|' -v OFS='|' -v u="$user" '$1==u{$7="active"}1' "$ETC/db/${proto}.txt" > /tmp/.li_tmp.$$ 2>/dev/null && cat /tmp/.li_tmp.$$ > "$ETC/db/${proto}.txt" 2>/dev/null
         ) 200>"$ETC/db/.${proto}.lock" 2>/dev/null || awk -F'|' -v OFS='|' -v u="$user" '$1==u{$7="active"}1' "$ETC/db/${proto}.txt" > /tmp/.li_tmp.$$ 2>/dev/null && cat /tmp/.li_tmp.$$ > "$ETC/db/${proto}.txt" 2>/dev/null
         chmod 600 "$ETC/db/${proto}.txt" 2>/dev/null || true
+        date +%s > "$STATE_DIR/limitip_${proto}_${user}.unlock" 2>/dev/null || true
+        xray_reload 2>/dev/null || true
         echo "[$(date '+%Y-%m-%d %H:%M:%S')] limitip auto-unlock $proto $user (nginx-join)" >> "$LOG_FILE" 2>/dev/null || true
         rm -f "$f"
       fi
