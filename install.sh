@@ -1771,6 +1771,165 @@ if __name__ == "__main__":
     sys.exit(main())
 __EMBED_EOF__
 chmod 755 "$ETC/lib/accounts.py"
+cat > "$ETC/lib/notify.sh" << '__EMBED_EOF__'
+#!/bin/bash
+# mytunnel lib/notify.sh - notifikasi HTML ke admin via bot.conf
+# Format:
+#   <pre>DOMAIN : ..  ISP : ..</pre> <blockquote>JUDUL</blockquote> isi <b>Total : N</b>
+# Dipakai cron: autoexpire.sh, autoexpire_xray.sh, limitip.sh, limitip_xray.sh
+# Toggle: /etc/mytunnel/config/notify.conf  (NOTIFY_EXPIRED / NOTIFY_MULTILOGIN = on|off)
+# shellcheck disable=SC1091,SC1090
+NTF_BASE="${MYTUNNEL_PREFIX:-}"
+NTF_ETC="$NTF_BASE/etc/mytunnel"; [ -d "$NTF_ETC" ] || NTF_ETC="/etc/mytunnel"
+NTF_STATE="$NTF_BASE/var/lib/mytunnel/state"; [ -d "$(dirname "$NTF_STATE")" ] || NTF_STATE="/var/lib/mytunnel/state"
+NTF_LOG="$NTF_BASE/var/log/mytunnel.log"; [ -f "$NTF_LOG" ] || NTF_LOG="/var/log/mytunnel.log"
+
+ntf_conf() {  # load bot + toggle config
+  NTF_TOKEN=""; NTF_ADMIN=""
+  [ -f "$NTF_ETC/config/bot.conf" ] && . "$NTF_ETC/config/bot.conf" 2>/dev/null || true
+  NTF_TOKEN="${BOT_TOKEN:-}"; NTF_ADMIN="${ADMIN_ID:-}"
+  NOTIFY_EXPIRED=on; NOTIFY_MULTILOGIN=on
+  [ -f "$NTF_ETC/config/notify.conf" ] && . "$NTF_ETC/config/notify.conf" 2>/dev/null || true
+  return 0
+}
+ntf_enabled() { # $1=expired|multilogin
+  ntf_conf
+  case "$1" in
+    expired)     [ "${NOTIFY_EXPIRED:-on}" = on ] ;;
+    multilogin)  [ "${NOTIFY_MULTILOGIN:-on}" = on ] ;;
+    *) return 1 ;;
+  esac
+}
+ntf_domain() {
+  local d
+  d=$(cat "$NTF_ETC/config/domain.txt" 2>/dev/null | head -1 | tr -d ' \r\n')
+  [ -n "$d" ] || d="unknown"
+  printf '%s' "$d"
+}
+ntf_isp() {  # cache 6 jam, fallback "-"
+  local c="$NTF_STATE/ntf_isp.cache" v age
+  mkdir -p "$NTF_STATE" 2>/dev/null || true
+  if [ -s "$c" ]; then
+    age=$(( $(date +%s) - $(stat -c %Y "$c" 2>/dev/null || echo 0) ))
+    [ "$age" -lt 21600 ] && { cat "$c"; return 0; }
+  fi
+  v=$(curl -4 -fsS --max-time 6 "http://ip-api.com/json/?fields=isp" 2>/dev/null \
+      | sed -n 's/.*"isp":"\([^"]*\)".*/\1/p' | head -1)
+  [ -z "$v" ] && v="-"
+  printf '%s' "$v" > "$c" 2>/dev/null || true
+  printf '%s' "$v"
+}
+ntf_head() { printf '<pre>DOMAIN : %s\nISP    : %s</pre>' "$(ntf_domain)" "$(ntf_isp)"; }
+ntf_send() {  # $1 = html
+  local token admin i
+  ntf_conf
+  token="$NTF_TOKEN"; admin="$NTF_ADMIN"
+  { [ -z "$token" ] || [ -z "$admin" ]; } && return 0
+  for i in 1 2 3; do
+    curl -s -m 15 -o /dev/null \
+      --data-urlencode "chat_id=$admin" --data-urlencode "text=$1" \
+      --data-urlencode "parse_mode=HTML" --data-urlencode "disable_web_page_preview=true" \
+      "https://api.telegram.org/bot${token}/sendMessage" 2>/dev/null && return 0
+    sleep 2
+  done
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] notify: gagal kirim ke Telegram" >> "$NTF_LOG" 2>/dev/null || true
+}
+
+# ── expired ────────────────────────────────────────────────────────────────
+# $1 = judul blok (mis. "SSH/Dropbear Account Expired")
+# stdin = baris "user|expiry" (satu per akun). Dedup: hanya akun yang belum
+# pernah dinotifkan untuk expiry yang sama (state notify_exp_<label>_<user>).
+ntf_expired() {
+  local title="$1" user exp key st_file body="" n=0
+  { [ "${NTF_FORCE:-0}" = 1 ] || ntf_enabled expired; } || { cat >/dev/null; return 0; }
+  while IFS='|' read -r user exp; do
+    [ -n "$user" ] || continue
+    key=$(printf '%s' "$title" | tr -c 'A-Za-z0-9' '_')
+    st_file="$NTF_STATE/notify_exp_${key}_${user}"
+    [ -f "$st_file" ] && [ "$(cat "$st_file" 2>/dev/null)" = "$exp" ] && continue
+    body+="$user | $exp"$'\n'
+    n=$((n + 1))
+    printf '%s' "$exp" > "$st_file" 2>/dev/null || true
+  done
+  [ "$n" -eq 0 ] && return 0
+  ntf_send "$(ntf_head)
+<blockquote>${title}</blockquote>
+<pre>${body%$'\n'}</pre>
+
+<b>Total : $n</b>"
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] notify expired $title ($n)" >> "$NTF_LOG" 2>/dev/null || true
+}
+
+# ── multi login ────────────────────────────────────────────────────────────
+# $1 = judul ("Multi Login SSH"), $2 = user, stdin = baris "HH:MM:SS IP"
+ntf_multilogin() {
+  local title="$1" user="$2" lines=""
+  { [ "${NTF_FORCE:-0}" = 1 ] || ntf_enabled multilogin; } || { cat >/dev/null; return 0; }
+  lines=$(awk 'NF {last[$2]=$0} END {for (i in last) print last[i]}' | sort | head -8)
+  [ -n "$lines" ] || return 0
+  ntf_send "$(ntf_head)
+<blockquote>${title}</blockquote>
+✓ ${user}
+${lines}"
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] notify multilogin $title $user" >> "$NTF_LOG" 2>/dev/null || true
+}
+
+# Sesi SSH user -> "HH:MM:SS IP" dari auth.log (dropbear/sshd), terbaru per IP
+ntf_ssh_details() {
+  local user="$1" al="${SSH_AUTHLOG:-/var/log/auth.log}" py="$NTF_ETC/lib/ssh_sessions.py"
+  [ -r "$al" ] || al="/var/log/auth.log"
+  [ -r "$al" ] || return 0
+  # Jalur utama: ssh_sessions.py memberi PID+IP yang benar (dropbear child = root),
+  # waktu diambil dari baris auth.log PID tersebut.
+  if command -v python3 >/dev/null 2>&1 && [ -r "$py" ]; then
+    python3 "$py" --user "$user" --authlog "$al" 2>/dev/null | while IFS=$'\t' read -r pid _u ip; do
+      [ -z "$pid" ] || [ -z "$ip" ] || [ "$ip" = "-" ] && continue
+      t=$(tail -c 262144 "$al" 2>/dev/null | grep -F "[$pid]:" | tail -1 | awk '{print $3}')
+      printf '%s %s\n' "${t:--}" "$ip"
+    done | awk 'NF {last[$2]=$0} END {for (i in last) print last[i]}' | sort | head -8
+    return 0
+  fi
+  # Fallback tanpa python: baris "Accepted ... for <user> from IP"
+  tail -c 524288 "$al" 2>/dev/null | awk -v u="$user" '
+    /Accepted / && $0 ~ ("for " u " ") {
+      ip=""
+      if (match($0, /from [0-9a-fA-F.:]+/)) { ip=substr($0, RSTART+5, RLENGTH-5) }
+      sub(/:[0-9]+$/, "", ip); gsub(/[\[\]]/,"",ip)
+      if (ip=="" || ip=="127.0.0.1" || ip=="::1") next
+      last[ip]=$3
+    }
+    END { for (i in last) print last[i], i }' | sort | head -8
+}
+
+# ── toggle & test (dipakai menu 5 & login-report) ──────────────────────────
+ntf_toggle() { # $1=expired|multilogin
+  local key conf="$NTF_ETC/config/notify.conf" cur new
+  case "$1" in
+    expired) key=NOTIFY_EXPIRED ;;
+    multilogin) key=NOTIFY_MULTILOGIN ;;
+    *) echo "usage: ntf_toggle expired|multilogin" >&2; return 2 ;;
+  esac
+  mkdir -p "$(dirname "$conf")" 2>/dev/null || true
+  [ -f "$conf" ] || printf 'NOTIFY_EXPIRED=on\nNOTIFY_MULTILOGIN=on\n' > "$conf"
+  cur=$(sed -n "s/^${key}=//p" "$conf" | head -1); [ -n "$cur" ] || cur=on
+  [ "$cur" = on ] && new=off || new=on
+  grep -v "^${key}=" "$conf" > "$conf.tmp" 2>/dev/null || true
+  printf '%s=%s\n' "$key" "$new" >> "$conf.tmp"
+  mv -f "$conf.tmp" "$conf" 2>/dev/null || true
+  chmod 600 "$conf" 2>/dev/null || true
+  printf '%s -> %s\n' "$key" "$new"
+}
+ntf_test() { # kirim contoh dua notifikasi (abaikan toggle)
+  NTF_FORCE=1
+  ntf_conf
+  printf 'contoh_ssh|%s\n' "$(date -d '+1 day' +%F 2>/dev/null || echo 2026-12-31)" \
+    | ntf_expired "SSH/Dropbear Account Expired"
+  printf '11:23:09 140.213.179.178\n11:24:52 140.213.20.79\n' \
+    | ntf_multilogin "Multi Login SSH" "contoh_ssh"
+  NTF_FORCE=0
+}
+__EMBED_EOF__
+chmod 644 "$ETC/lib/notify.sh"
 cat > "$ETC/lib/ssh_helpers.sh" << '__EMBED_EOF__'
 #!/bin/bash
 # mytunnel lib/ssh_helpers.sh - DB & user helpers (60 col, flock, no eval)
@@ -5957,9 +6116,14 @@ while true; do
   printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "4.) Nonaktifkan / Stop Bot"
   printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "5.) Hapus Config"
   printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "6.) Lihat Log"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "7.) Back to Menu   x.) Exit"
+  _ne=$([ "$(sed -n 's/^NOTIFY_EXPIRED=//p' "$BASE/config/notify.conf" 2>/dev/null | head -1)" = off ] && echo OFF || echo ON)
+  _nm=$([ "$(sed -n 's/^NOTIFY_MULTILOGIN=//p' "$BASE/config/notify.conf" 2>/dev/null | head -1)" = off ] && echo OFF || echo ON)
+  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "7.) Notifikasi Expired      [$_ne]"
+  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "8.) Notifikasi Multi Login  [$_nm]"
+  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "9.) Test Notifikasi (expired + multi login)"
+  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "0.) Back to Menu   x.) Exit"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
-  echo -ne "${BOLD}Select [1-7 or x]: ${RESET}"
+  echo -ne "${BOLD}Select [1-9, 0 or x]: ${RESET}"
   read -r c
   case "$c" in
     1) bot_set; pause;;
@@ -5968,7 +6132,16 @@ while true; do
     4) bot_disable; pause;;
     5) bot_remove; pause;;
     6) tail -n 30 "${MYTUNNEL_PREFIX:-}/var/log/mytunnel.log" 2>/dev/null | sed 's/^/  /'; echo ""; pause;;
-    7|b|B|x|X) break;;
+    7) . "$BASE/lib/notify.sh" 2>/dev/null || true
+       if declare -f ntf_toggle >/dev/null 2>&1; then ntf_toggle expired; else echo -e "${RED}lib/notify.sh tidak ada${RESET}"; fi
+       pause;;
+    8) . "$BASE/lib/notify.sh" 2>/dev/null || true
+       if declare -f ntf_toggle >/dev/null 2>&1; then ntf_toggle multilogin; else echo -e "${RED}lib/notify.sh tidak ada${RESET}"; fi
+       pause;;
+    9) . "$BASE/lib/notify.sh" 2>/dev/null || true
+       if declare -f ntf_test >/dev/null 2>&1; then ntf_test; echo -e "${GREEN}Contoh notifikasi dikirim ke bot (cek Telegram)${RESET}"; else echo -e "${RED}lib/notify.sh tidak ada${RESET}"; fi
+       pause;;
+    0|b|B|x|X) break;;
     *) echo -e "${RED}Pilihan tidak valid${RESET}"; sleep 1;;
   esac
 done
@@ -11436,6 +11609,11 @@ main() {
     chmod 600 "$DB" 2>/dev/null || true
     if [ -s "$exp_tmp" ]; then touch "$EXP_DB" 2>/dev/null || true; chmod 600 "$EXP_DB" 2>/dev/null || true; cat "$exp_tmp" >> "$EXP_DB" 2>/dev/null || true; chmod 600 "$EXP_DB" 2>/dev/null || true; fi
   }
+  # notifikasi expired (sekali per akun per tanggal expiry)
+  if [ -s "$exp_tmp" ] && [ -r "$ETC/lib/notify.sh" ]; then
+    . "$ETC/lib/notify.sh"
+    awk -F'|' 'NF {print $1 "|" $3}' "$exp_tmp" | ntf_expired "SSH/Dropbear Account Expired"
+  fi
   rm -f "$tmp" "$filtered" "$exp_tmp" 2>/dev/null || true
 }
 # Rekonsiliasi ZiVPN: buang password yang user sistemnya sudah tidak ada.
@@ -11519,7 +11697,12 @@ unlock_user() { # $1=user
 }
 
 lock_user() { # $1=user $2=alasan $3=pids(spasi)
-  local u="$1" why="$2" pids="$3"
+  local u="$1" why="$2" pids="$3" detail=""
+  # detail sesi (jam + IP) HARUS diambil sebelum PID dibunuh
+  if [ -r "$ETC/lib/notify.sh" ]; then
+    . "$ETC/lib/notify.sh"
+    detail=$(ntf_ssh_details "$u" 2>/dev/null || true)
+  fi
   if [ -n "$BASE" ]; then
     log "TEST lock $u: $why"
   else
@@ -11533,6 +11716,10 @@ lock_user() { # $1=user $2=alasan $3=pids(spasi)
   rm -f "$STATE_DIR/$u.unlock" 2>/dev/null || true
   db_status "$u" locked
   log "LOCK $u ($why) pids=[${pids:-}]"
+  # notifikasi multi login ke bot (detail diambil sebelum sesi dibunuh)
+  if [ -n "$detail" ] && declare -f ntf_multilogin >/dev/null 2>&1; then
+    printf '%s\n' "$detail" | ntf_multilogin "Multi Login SSH" "$u"
+  fi
 }
 
 # akun sistem yang tidak boleh disentuh
@@ -11632,6 +11819,7 @@ _archive_expired(){
 
 run_once() {
   local changed=0 proto db user exp exp_s today_s
+  local ntf_list; ntf_list=$(mktemp 2>/dev/null || echo /tmp/.ntf.$$)
   today_s=$(_today_epoch)
   for proto in vmess vless trojan; do
     db="$ETC/db/${proto}.txt"
@@ -11649,10 +11837,22 @@ run_once() {
         xray_del_client "$proto" "$user" 2>/dev/null || true
         _db_expire_remove "$proto" "$user"
         echo "[$(date '+%Y-%m-%d %H:%M:%S')] autoexpire_xray $proto $user exp=$exp" >> "$LOG" 2>/dev/null || true
+        echo "$user|$exp" >> "$ntf_list" 2>/dev/null || true
         changed=1
       fi
     done < "$db" 2>/dev/null
+    # notifikasi expired untuk protokol ini (sekali per akun per expiry)
+    if [ -s "$ntf_list" ] && [ -r "$ETC/lib/notify.sh" ]; then
+      . "$ETC/lib/notify.sh"
+      case "$proto" in
+        vmess)  ntf_expired "VMess Account Expired"  < "$ntf_list" ;;
+        vless)  ntf_expired "VLess Account Expired"  < "$ntf_list" ;;
+        trojan) ntf_expired "Trojan Account Expired" < "$ntf_list" ;;
+      esac
+      : > "$ntf_list" 2>/dev/null || true
+    fi
   done
+  rm -f "$ntf_list" 2>/dev/null || true
   if [ "$changed" -eq 1 ]; then
     xray_reload 2>/dev/null || true
   fi
@@ -12613,6 +12813,8 @@ while true; do
   printf '%s\n' "  6) Lihat status detail"
   printf '%s\n' "  7) Uninstall"
   printf '%s\n' "  8) Atur notifikasi expired"
+  printf '%s\n' "  9) Atur notifikasi multi login"
+  printf '%s\n' " 10) Test notifikasi (expired + multi login)"
   printf '%s\n' "  0) Keluar"
   echo
   printf '  Pilih: '
@@ -12720,10 +12922,31 @@ while true; do
       printf '  Notifikasi expired user [%s] (y/n): ' "$([ "${SEND_EXPIRED:-on}" = on ] && echo ON || echo OFF)"
       read -r a
       case "$a" in
-        y|Y) lr_set_conf SEND_EXPIRED on; lr_ok "Notifikasi expired: ON" ;;
-        n|N) lr_set_conf SEND_EXPIRED off; lr_ok "Notifikasi expired: OFF" ;;
+        y|Y) lr_set_conf SEND_EXPIRED on;  . /etc/mytunnel/lib/notify.sh 2>/dev/null; declare -f ntf_toggle >/dev/null 2>&1 && [ "$(sed -n 's/^NOTIFY_EXPIRED=//p' /etc/mytunnel/config/notify.conf 2>/dev/null)" != on ] && ntf_toggle expired >/dev/null; lr_ok "Notifikasi expired: ON" ;;
+        n|N) lr_set_conf SEND_EXPIRED off; . /etc/mytunnel/lib/notify.sh 2>/dev/null; declare -f ntf_toggle >/dev/null 2>&1 && [ "$(sed -n 's/^NOTIFY_EXPIRED=//p' /etc/mytunnel/config/notify.conf 2>/dev/null)" != off ] && ntf_toggle expired >/dev/null; lr_ok "Notifikasi expired: OFF" ;;
         *) lr_warn "Dibatalkan" ;;
       esac
+      pause ;;
+    9) # ── notifikasi multi login ───────────────────────────
+      echo
+      if [ -r /etc/mytunnel/lib/notify.sh ]; then
+        . /etc/mytunnel/lib/notify.sh
+        cur=$(sed -n 's/^NOTIFY_MULTILOGIN=//p' /etc/mytunnel/config/notify.conf 2>/dev/null | head -1); [ -n "$cur" ] || cur=on
+        printf '  Notifikasi multi login [%s] (y/n): ' "$(echo "$cur" | tr a-z A-Z)"
+        read -r a
+        case "$a" in
+          y|Y|n|N) ntf_toggle multilogin >/dev/null; lr_ok "Notifikasi multi login: $(sed -n 's/^NOTIFY_MULTILOGIN=//p' /etc/mytunnel/config/notify.conf | head -1 | tr a-z A-Z)" ;;
+          *) lr_warn "Dibatalkan" ;;
+        esac
+      else lr_warn "lib/notify.sh tidak ditemukan"; fi
+      pause ;;
+    10) # ── test notifikasi format baru ─────────────────────
+      echo
+      if [ -r /etc/mytunnel/lib/notify.sh ]; then
+        . /etc/mytunnel/lib/notify.sh
+        ntf_test
+        lr_ok "Contoh notifikasi dikirim (cek Telegram: DOMAIN/ISP + blockquote)"
+      else lr_warn "lib/notify.sh tidak ditemukan"; fi
       pause ;;
     0) exit 0 ;;
     *) : ;;
@@ -13151,8 +13374,12 @@ run_once() {
           if (n < 6 || !(a[2] in m)) next
           epoch = mktime(a[3]" "m[a[2]]" "a[1]" "a[4]" "a[5]" "a[6]" 0")
           if (epoch == "" || epoch < 0) next
-          if (epoch >= s && epoch <= e && $7 == p) print $1
+          if (epoch >= s && epoch <= e && $7 == p) print a[4]":"a[5]":"a[6]"|"$1
         }' | sort -u)
+      # $ips sekarang "HH:MM:SS|IP"; pisahkan untuk hitung dan untuk notifikasi
+      local detail
+      detail=$(printf '%s\n' "$ips" | awk -F'|' 'NF {print $1, $2}' | tail -8)
+      ips=$(printf '%s\n' "$ips" | awk -F'|' 'NF {print $2}' | sort -u)
       cnt=$(printf '%s\n' "$ips" | grep -cE '^[0-9a-fA-F:.]')
 
       [[ "$cnt" =~ ^[0-9]+$ ]] || cnt=0
@@ -13169,6 +13396,10 @@ run_once() {
         touch "$STATE_DIR/limitip_${proto}_${user}.lock" 2>/dev/null || true
         rm -f "$STATE_DIR/limitip_${proto}_${user}.unlock" 2>/dev/null || true
         echo "[$(date '+%Y-%m-%d %H:%M:%S')] limitip lock $proto $user ips=$cnt limit=$limit (nginx-join)" >> "$LOG_FILE" 2>/dev/null || true
+        if [ -r "$ETC/lib/notify.sh" ]; then
+          . "$ETC/lib/notify.sh"
+          printf '%s\n' "$detail" | ntf_multilogin "Multi Login ${proto^^}" "$user"
+        fi
         changed=1
       fi
     done < "$db"

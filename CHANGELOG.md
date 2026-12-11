@@ -1,3 +1,45 @@
+## v2026.12.11 (lanjutan 3) — notifikasi Expired & Multi Login ke bot (format HTML)
+
+Dua notifikasi baru, format mengikuti permintaan (header DOMAIN+ISP, judul
+blockquote, isi pre, total tebal):
+
+```
+<pre>DOMAIN : example.com
+ISP    : PT ...</pre>
+<blockquote>SSH/Dropbear Account Expired</blockquote>
+<pre>sunek | 2026-12-01</pre>
+
+<b>Total : 1</b>
+```
+
+```
+<pre>DOMAIN : example.com
+ISP    : PT ...</pre>
+<blockquote>Multi Login SSH</blockquote>
+✓ sunek
+11:23:09 140.213.179.178
+11:24:52 140.213.20.79
+```
+
+Implementasi:
+
+- `lib/notify.sh` (baru): `ntf_head` (DOMAIN + ISP via ip-api, cache 6 jam),
+  `ntf_send` (parse_mode=HTML, retry 3x), `ntf_expired` (dedup per akun+expiry
+  lewat state `notify_exp_<judul>_<user>`), `ntf_multilogin` (unik per IP, jam
+  terakhir), `ntf_ssh_details` (PID→user→IP dari `lib/ssh_sessions.py`, waktu dari
+  auth.log — child dropbear root tetap terbaca), `ntf_toggle`, `ntf_test`.
+- Hook: `cron/autoexpire.sh` (SSH/Dropbear), `cron/autoexpire_xray.sh`
+  (VMess/VLess/Trojan), `cron/limitip.sh` (multi login SSH), `cron/limitip_xray.sh`
+  (multi login Xray, detail jam+IP dari join nginx log).
+- Detail multi login SSH diambil **sebelum** PID dibunuh (kalau sesudah, sesi sudah
+  hilang dan pesan kosong).
+- Toggle: `/etc/mytunnel/config/notify.conf` (`NOTIFY_EXPIRED`, `NOTIFY_MULTILOGIN`),
+  bisa diubah dari **menu 5 (setup bot) opsi 7/8/9** dan dari **login-report
+  (`lreport`) opsi 9/10**. Menu 5 menampilkan status ON/OFF.
+
+Diverifikasi live: pesan uji (probe HTML `ok:true`), contoh expired + multi login,
+lock sandbox Xray -> "Multi Login VMESS", lock SSH nyata (2 sesi, limit_pid=1) ->
+"Multi Login SSH t_ntf" dengan daftar jam+IP.
 ## v2026.12.11 (lanjutan 2) — limit IP ketat: grace default 0
 
 Sebelumnya limiter memakai grace `+1 IP`, jadi `Limit (IP) = 1` baru terkunci saat
