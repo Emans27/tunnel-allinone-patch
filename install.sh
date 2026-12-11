@@ -225,26 +225,71 @@ if [ -z "$MYTUNNEL_PREFIX" ]; then
   ARCH=$(uname -m 2>/dev/null || echo unknown)
   case "$ARCH" in x86_64|amd64) echo -e "  Arch: ${GREEN}$ARCH ✓${RESET}";; aarch64|arm64) echo -e "  Arch: ${YELLOW}$ARCH (terbatas, build badvpn mungkin perlu adaptasi)${RESET}";; *) echo -e "  Arch: ${YELLOW}$ARCH (belum diuji)${RESET}";; esac
 fi
-# Force domain & brand dari env/fallback file, jangan prompt
-# CATATAN: `|| true` WAJIB - tanpa ini, VPS baru (file domain.txt belum ada)
-# membuat substitution gagal dan `set -e` mematikan installer TANPA pesan error
-# tepat setelah preflight (gejala: prompt balik ke shell setelah "Arch: ...").
-MYTUNNEL_DOMAIN="${MYTUNNEL_DOMAIN:-$(cat /etc/mytunnel/domain.txt 2>/dev/null || true)}"
-MYTUNNEL_BRAND="${MYTUNNEL_BRAND:-$(cat /etc/mytunnel/brand.txt 2>/dev/null || echo SUNEK VPN)}"
-if [ -z "$MYTUNNEL_BRAND" ]; then MYTUNNEL_BRAND="SUNEK VPN"; fi
-AUTO_YES=1
+# ── Profil instalasi (domain & brand ditanya SEKARANG) ─────────────────────
+# Tujuan: cert, nginx, Xray, dan link akun memakai domain yang sama sejak awal,
+# jadi tidak perlu "Change Domain" setelah install selesai.
+MYTUNNEL_DOMAIN="${MYTUNNEL_DOMAIN:-$(cat "${ETC}/config/domain.txt" 2>/dev/null || true)}"
+MYTUNNEL_BRAND="${MYTUNNEL_BRAND:-$(cat "${ETC}/config/brand.txt" 2>/dev/null || true)}"
+[ -n "$MYTUNNEL_BRAND" ] || MYTUNNEL_BRAND="SUNEK VPN"
+[ "$MYTUNNEL_DOMAIN" = "-" ] && MYTUNNEL_DOMAIN=""
 
-if [ "$AUTO_YES" != "1" ]; then
-  echo ""
-  echo -e "${BOLD}Ringkasan:${RESET} OS $OS $VER | Arch ${ARCH:-?} | Domain ${MYTUNNEL_DOMAIN:-(- tanya nanti)} | Brand ${MYTUNNEL_BRAND:-SUNEK VPN}"
-  echo -e "${YELLOW}Akan mengubah: UFW, BBR sysctl, nginx, Xray, cron, user system${RESET}"
-  echo -ne "Lanjut install? [y/N]: "
-  read -r _ans 2>/dev/null || _ans=""
-  case "$_ans" in y|Y|yes|YES) ;; *) echo "Batal."; exit 0;; esac
+_valid_fqdn() { [[ "$1" =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$ ]] && [ ${#1} -le 253 ]; }
+
+_dns_hint() { # $1=domain -> cek A record vs IP publik VPS (peringatan saja)
+  local pub vps
+  vps=$(curl -4 -fsS --max-time 6 https://api.ipify.org 2>/dev/null || true)
+  if command -v dig >/dev/null 2>&1; then
+    pub=$(dig +short A "$1" 2>/dev/null | grep -E '^[0-9.]+$' | head -1)
+  else
+    pub=$(getent hosts "$1" 2>/dev/null | awk '{print $1; exit}')
+  fi
+  [ -n "$vps" ] && [ -n "$pub" ] || return 0
+  if [ "$pub" = "$vps" ]; then
+    echo -e "  DNS: $1 -> $pub ${GREEN}✓${RESET}"
+  else
+    echo -e "  ${YELLOW}DNS: $1 -> ${pub:-belum ada}, VPS $vps.${RESET}"
+    echo -e "  ${YELLOW}A record HARUS ke $vps sebelum Let's Encrypt menerbitkan cert.${RESET}"
+  fi
+}
+
+if [ "$AUTO_YES" = "1" ]; then
+  if [ -n "$MYTUNNEL_DOMAIN" ] && ! _valid_fqdn "$MYTUNNEL_DOMAIN"; then
+    echo -e "${RED}--domain/MYTUNNEL_DOMAIN bukan FQDN valid: $MYTUNNEL_DOMAIN${RESET}" >&2
+    exit 2
+  fi
+  echo -e "  Profil (non-interaktif): domain=${MYTUNNEL_DOMAIN:-(-)} | brand=$MYTUNNEL_BRAND"
 else
-  echo -e "  Auto-YES: lanjut tanpa konfirmasi (MYTUNNEL_YES=1 / --yes)"
-  echo -e "  Ringkasan: OS $OS $VER | Arch ${ARCH:-?} | Domain ${MYTUNNEL_DOMAIN:-(-)} | Brand ${MYTUNNEL_BRAND:-SUNEK VPN}"
+  echo ""
+  echo -e "${BOLD}┌─ PROFIL INSTALASI ───────────────────────────────────────┐${RESET}"
+  echo -e "  OS   : $OS $VER   Arch: ${ARCH:-?}"
+  echo -e "  Domain dipakai untuk sertifikat TLS, nginx, Xray, dan link akun."
+  echo -e "  ${DIM}Kosongkan domain = TLS self-signed; bisa diisi belakangan lewat menu.${RESET}"
+  _d=""; _b=""; _ans=""
+  while true; do
+    printf "  Domain (contoh: vpn.domain.com): "; read -r _d || _d=""
+    _d=$(printf '%s' "$_d" | tr -d ' \r\n' | tr '[:upper:]' '[:lower:]')
+    if [ -z "$_d" ]; then
+      if [ -n "$MYTUNNEL_DOMAIN" ]; then
+        echo -e "  Pakai domain tersimpan: ${GREEN}$MYTUNNEL_DOMAIN${RESET}"
+        _dns_hint "$MYTUNNEL_DOMAIN"
+      else
+        echo -e "  ${YELLOW}Tanpa domain -> cert self-signed (klien harus allowInsecure).${RESET}"
+      fi
+      break
+    fi
+    if _valid_fqdn "$_d"; then MYTUNNEL_DOMAIN="$_d"; _dns_hint "$_d"; break; fi
+    echo -e "  ${RED}Bukan FQDN yang valid (tanpa http://, tanpa path).${RESET}"
+  done
+  printf "  Brand [%s]: " "$MYTUNNEL_BRAND"; read -r _b || _b=""
+  _b=$(printf '%s' "$_b" | tr -d '\r'); [ -n "$_b" ] && MYTUNNEL_BRAND="$_b"
+  echo -e "${BOLD}└──────────────────────────────────────────────────────────┘${RESET}"
+  echo -e "  Ringkasan: OS $OS $VER | Domain ${MYTUNNEL_DOMAIN:-(-)} | Brand $MYTUNNEL_BRAND"
+  echo -e "  ${YELLOW}Yang diubah: paket, UFW, BBR, nginx, Xray, Dropbear, cert, cron, user sistem.${RESET}"
+  printf "  Lanjut install? [Y/n]: "; read -r _ans || _ans=""
+  case "$_ans" in n|N|no|NO) echo "  Dibatalkan."; exit 0;; esac
 fi
+export MYTUNNEL_DOMAIN MYTUNNEL_BRAND
+
 # apt di VPS baru bisa menggantung BERJAM-JAM: unattended-upgrades boot-time
 # memegang /var/lib/dpkg/lock-frontend (ratusan paket) dan apt menunggu tanpa batas.
 # Tanpa ini, installer diam di "Installing Xray..." / "install unzip" seolah hang.
@@ -20319,6 +20364,9 @@ else
   grep -E "listen|proxy_pass.*1000" "${BASE}/etc/nginx/conf.d/mytunnel.conf" 2>/dev/null | head -n 12 | sed 's/^/  /'
   cat "$CRON_FILE" 2>/dev/null | sed 's/^/  /'
 fi
+echo ""
+_dom_now=$(cat "$ETC/config/domain.txt" 2>/dev/null | head -1)
+echo -e "  ${BOLD}Domain:${RESET} ${_dom_now:-(-)}   ${BOLD}TLS:${RESET} $([ -f "$ETC/cert/fullchain.crt" ] && echo "$ETC/cert/fullchain.crt" || echo "-")"
 echo ""
 echo -e "  ${BOLD}Cara buka menu:${RESET}"
 echo -e "    ${CYAN}menu${RESET}  (atau ${CYAN}/usr/local/bin/menu${RESET}, ${CYAN}mytunnel-doctor${RESET})"

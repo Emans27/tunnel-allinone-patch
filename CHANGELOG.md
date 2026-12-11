@@ -1,3 +1,29 @@
+## v2026.12.11 (lanjutan 4) — profil install: domain ditanya di awal
+
+Dulu installer memaksa `AUTO_YES=1`, sehingga `setup/domain.sh` selalu menganggap
+mode non-interaktif (MYTUNNEL_YES=0 diekspor sebagai string non-kosong) dan menulis
+domain `-`. Akibatnya domain harus di-"Change Domain" setelah install selesai.
+
+Sekarang, sebelum `[1/13]`:
+
+- Kotak **PROFIL INSTALASI**: OS/arch, penjelasan singkat, lalu prompt domain.
+  - FQDN divalidasi (`label.label.tld`, tanpa `http://`/path); salah = ulang.
+  - Kosong = pakai domain tersimpan (kalau ada) atau lanjut self-signed, dengan
+    peringatan bahwa klien perlu `allowInsecure`.
+  - Cek DNS A: bila cocok dengan IP publik VPS tampil `DNS ... ✓`, bila tidak
+    tampil peringatan bahwa A record harus diarahkan sebelum Let's Encrypt.
+- Prompt brand dengan default tersimpan.
+- Ringkasan + konfirmasi `Lanjut install? [Y/n]` (bisa dilewati dengan `--yes`).
+- Nilai di-export, `config/domain.txt` + `brand.txt` ditulis di `[3/13]`, dan
+  `setup/domain.sh` memakai nilai env (tidak bertanya dua kali).
+- `--domain`/`MYTUNNEL_DOMAIN` non-interaktif divalidasi; FQDN salah -> exit 2.
+- Ringkasan akhir menampilkan `Domain:` dan path `TLS:`.
+
+Uji: instalasi test-mode (`MYTUNNEL_PREFIX=/tmp/mtp --no-deps`) domain
+`uji.suneku.web.id` berjalan sampai `[13/13]` tanpa prompt domain kedua, sertifikat
+terbentuk; Enter pada prompt memakai domain tersimpan + `DNS ✓`; `--domain
+"http://salah"` ditolak dengan pesan jelas; konfirmasi `n` membatalkan tanpa
+menyentuh sistem.
 ## v2026.12.11 (lanjutan 3) — notifikasi Expired & Multi Login ke bot (format HTML)
 
 Dua notifikasi baru, format mengikuti permintaan (header DOMAIN+ISP, judul
