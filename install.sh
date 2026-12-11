@@ -11488,11 +11488,11 @@ LOG="${BASE}/var/log/mytunnel.log"
 STATE_DIR="${BASE}/var/lib/mytunnel/limit"
 for f in "$ETC/lib/ssh_helpers.sh" "$ETC/lib/colors.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
 
-LOCK_MIN=15; LIMIT_GRACE=1
+LOCK_MIN=15; LIMIT_GRACE=0
 [ -f "$ETC/config/lock_time.conf" ] && . "$ETC/config/lock_time.conf" 2>/dev/null || true
 [ -f "$ETC/config/limit.conf" ] && . "$ETC/config/limit.conf" 2>/dev/null || true
 [[ "$LOCK_MIN" =~ ^[0-9]+$ ]] || LOCK_MIN=15
-[[ "$LIMIT_GRACE" =~ ^[0-9]+$ ]] || LIMIT_GRACE=1
+[[ "$LIMIT_GRACE" =~ ^[0-9]+$ ]] || LIMIT_GRACE=0
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] limitip: $*" >> "$LOG" 2>/dev/null || true; }
 
@@ -13063,6 +13063,10 @@ LOCK_MIN=15
 [ -f "$ETC/config/lock_time.conf" ] && . "$ETC/config/lock_time.conf" 2>/dev/null
 LOCK_MIN="${LOCK_MIN:-15}"
 [[ "$LOCK_MIN" =~ ^[0-9]+$ ]] || LOCK_MIN=15
+# grace IP (default 0 = ketat: limit 1 -> device ke-2 langsung lock).
+# Set 1 hanya bila ingin toleransi 1 IP lebih (NAT / IP flip saat reconnect).
+LIMIT_GRACE="${LIMIT_GRACE:-0}"
+[[ "$LIMIT_GRACE" =~ ^[0-9]+$ ]] || LIMIT_GRACE=0
 
 WIN_SEC=180         # window join nginx<->xray (detik); 180s menahan reconnect/NAT
 NGINX_TAIL=4000     # baris nginx terakhir yang discan
@@ -13152,9 +13156,9 @@ run_once() {
       cnt=$(printf '%s\n' "$ips" | grep -cE '^[0-9a-fA-F:.]')
 
       [[ "$cnt" =~ ^[0-9]+$ ]] || cnt=0
-      # grace hanya +1 IP di atas limit (limit=1 -> lock saat 2 IP unik).
-      # Reconnect paksa IP baru sudah tercakup karena window 180s + penggabungan IP unik.
-      local eff=$((limit + 1))
+      # Lock bila IP unik > limit + LIMIT_GRACE (default 0: limit 1 -> 2 IP = lock).
+      # Reconnect ke IP baru tetap dihitung IP berbeda di window WIN_SEC.
+      local eff=$((limit + LIMIT_GRACE))
       if [ "$cnt" -gt "$eff" ]; then
         xray_del_client "$proto" "$user" 2>/dev/null || true
         (

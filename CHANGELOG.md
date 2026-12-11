@@ -1,3 +1,24 @@
+## v2026.12.11 (lanjutan 2) — limit IP ketat: grace default 0
+
+Sebelumnya limiter memakai grace `+1 IP`, jadi `Limit (IP) = 1` baru terkunci saat
+**3 IP** (2 orang tidak kena). Sekarang default `LIMIT_GRACE=0`:
+
+| limit_ip | IP unik | hasil |
+|---|---|---|
+| 1 | 1 | aktif |
+| 1 | 2 | **lock** |
+| 1 | 3 | lock |
+| 0 | berapa pun | aktif (unlimited) |
+
+- `limitip_xray.sh` membaca `LIMIT_GRACE` dari `config/lock_time.conf` (default 0);
+  `limitip.sh` (SSH) default juga 0.
+- Toleransi NAT/IP-flip tetap bisa diaktifkan manual: `LIMIT_GRACE=1` di
+  `/etc/mytunnel/config/lock_time.conf`.
+- Limit PID tetap ketat tanpa grace: `limit_pid=1` -> 2 sesi = lock.
+- Lock terjadi bila **salah satu** terlampaui (device > limit_ip, atau pid > limit_pid).
+
+Diverifikasi sandbox: limit 1 + 2 IP => locked; limit 0 + 2 IP => active;
+limit 1 + 1 IP => active; LIMIT_GRACE=1 + 2 IP => active.
 ## v2026.12.11 (lanjutan) — auto-unlock multi-login: relock loop diperbaiki
 
 Gejala: akun Xray yang terkunci karena multi login tidak aktif kembali walau
