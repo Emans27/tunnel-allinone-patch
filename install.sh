@@ -19645,12 +19645,12 @@ stream {
     server {
         listen 443;
         ssl_preread on;
-        # PENTING: JANGAN pakai `proxy_protocol on` di sini. Upstream legacy
+        # PENTING: JANGAN pakai proxy_protocol on di sini. Upstream legacy
         # (stunnel 4443) TIDAK paham header PROXY -> TLS handshake gagal
         # ("wrong version number") dan SSH-TLS lewat 443 mati total.
-        # Konsekuensi: $proxy_protocol_addr kosong di 8444/9443, jadi real-IP
-        # Xray jatuh ke $remote_addr (127.0.0.1). Upgrade path bila real-IP
-        # stream dibutuhkan lagi: PROXY-stripper sebelum stunnel.
+        # Konsekuensi: variabel proxy_protocol_addr kosong di 8444/9443, jadi
+        # real-IP Xray jatuh ke remote_addr (127.0.0.1). Upgrade path bila
+        # real-IP stream dibutuhkan lagi: PROXY-stripper sebelum stunnel.
         proxy_pass \$tls443_backend;
         proxy_timeout 1h;
         proxy_connect_timeout 10s;
