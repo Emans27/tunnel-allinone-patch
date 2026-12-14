@@ -11241,11 +11241,12 @@ def handle(conn, addr):
     try: peek = conn.recv(4096, socket.MSG_PEEK)
     except Exception as e: peek=b""; log(f"{peer} peek exc {e}")
     if not peek:
-        log(f"{peer} empty peek close")
-        try: conn.close()
-        except: pass
-        return
-    log(f"{peer} peek {peek[:120]!r} len={len(peek)}")
+        # Klien diam (mis. `ssh -p 443` polos): JANGAN tutup. Dropbear bicara
+        # duluan, jadi biarkan jatuh ke jalur SSH generik di bawah. Bug lama:
+        # koneksi diputus setelah 5s -> klien lihat "Connection closed".
+        log(f"{peer} empty peek -> sshd raw (fallback)")
+    else:
+        log(f"{peer} peek {peek[:120]!r} len={len(peek)}")
     # CONNECT -> raw SSH (SNI bugfix)
     if peek.lstrip().startswith(b"CONNECT "):
         log(f"{peer} CONNECT branch")
@@ -19644,7 +19645,12 @@ stream {
     server {
         listen 443;
         ssl_preread on;
-        proxy_protocol on;
+        # PENTING: JANGAN pakai `proxy_protocol on` di sini. Upstream legacy
+        # (stunnel 4443) TIDAK paham header PROXY -> TLS handshake gagal
+        # ("wrong version number") dan SSH-TLS lewat 443 mati total.
+        # Konsekuensi: $proxy_protocol_addr kosong di 8444/9443, jadi real-IP
+        # Xray jatuh ke $remote_addr (127.0.0.1). Upgrade path bila real-IP
+        # stream dibutuhkan lagi: PROXY-stripper sebelum stunnel.
         proxy_pass \$tls443_backend;
         proxy_timeout 1h;
         proxy_connect_timeout 10s;
@@ -19726,7 +19732,7 @@ apply_grpc_8444_listener() {
 
 # gRPC-only: HTTP/2 murni, TANPA location WS. Target ALPN h2 / h2,http/1.1 dari :443.
 server {
-  listen 127.0.0.1:${NGINX_GRPC_8444_PORT} ssl http2 proxy_protocol;
+  listen 127.0.0.1:${NGINX_GRPC_8444_PORT} ssl http2;
 
   server_name ${srv_names};
 
@@ -19904,7 +19910,7 @@ if not re.search(r'listen[ \t]+127\.0\.0\.1:%s[ \t]+ssl' % re.escape(port), s):
         m = re.search(r'^([ \t]*)listen[ \t]+443[ \t]+ssl[^\n]*\n', s, re.M)
     if m:
         indent = m.group(1)
-        s = s[:m.end()] + f'{indent}listen 127.0.0.1:{port} ssl proxy_protocol;\n' + s[m.end():]
+        s = s[:m.end()] + f'{indent}listen 127.0.0.1:{port} ssl;\n' + s[m.end():]
     else:
         # jangkar (c): server TLS utama yang punya ssl_certificate tapi tak punya listen
         sc = re.search(r'^([ \t]*)ssl_certificate[ \t]+', s, re.M)
@@ -19918,7 +19924,7 @@ if not re.search(r'listen[ \t]+127\.0\.0\.1:%s[ \t]+ssl' % re.escape(port), s):
         if ob is None:
             sys.exit('blok server ssl_certificate tak ditemukan')
         ind = ob.group(1)
-        s = s[:ob.end()] + f'{ind}listen 127.0.0.1:{port} ssl proxy_protocol;\n' + s[ob.end():]
+        s = s[:ob.end()] + f'{ind}listen 127.0.0.1:{port} ssl;\n' + s[ob.end():]
 # 9443 SENGAJA tanpa http2: klien WS menawarkan ALPN 'h2,http/1.1'; bila 9443
 # punya http2, nginx 1.18 membalas 400 dan WS mati. h2 untuk gRPC lewat 8443.
 # 2. WAJIB: hapus listen 443 / [::]:443 — blok stream ssl_preread yang mengambil 443.
