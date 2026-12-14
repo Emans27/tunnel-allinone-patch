@@ -120,7 +120,7 @@ preflight() {
     echo -e "  nginx stream: ${GREEN}static ✓${RESET}"
   elif nginx -V 2>&1 | grep -q -- '--with-stream=dynamic' || [ -f /usr/lib/nginx/modules/ngx_stream_module.so ]; then
     local modloaded=0
-    if grep -rqs 'ngx_stream_module\.so' /etc/nginx/nginx.conf /etc/nginx/modules-enabled/ 2>/dev/null; then modloaded=1; fi
+    if grep -qs 'ngx_stream_module\.so' /etc/nginx/nginx.conf 2>/dev/null || { grep -rqs 'ngx_stream_module\.so' /etc/nginx/modules-enabled/ 2>/dev/null && grep -qsE 'include[[:space:]][^;]*modules-enabled' /etc/nginx/nginx.conf 2>/dev/null; }; then modloaded=1; fi
     if [ "$modloaded" = "1" ]; then
       echo -e "  nginx stream: ${GREEN}dynamic + load_module ✓${RESET}"
     else
@@ -7529,7 +7529,7 @@ ensure_nginx_stream() {
   fi
   [ -f /usr/lib/nginx/modules/ngx_stream_module.so ] || \
     die "modul nginx stream tidak bisa dipasang" "apt-get install -y libnginx-mod-stream"
-  if ! grep -qs 'ngx_stream_module\.so' /etc/nginx/nginx.conf /etc/nginx/modules-enabled/*.conf 2>/dev/null; then
+  if ! grep -qs 'ngx_stream_module\.so' /etc/nginx/nginx.conf 2>/dev/null && ! { grep -rqs 'ngx_stream_module\.so' /etc/nginx/modules-enabled/ 2>/dev/null && grep -qsE 'include[[:space:]][^;]*modules-enabled' /etc/nginx/nginx.conf 2>/dev/null; }; then
     echo -e "${YELLOW}Menambahkan load_module ngx_stream_module.so...${RESET}"
     if grep -qE '^\\s*load_module' /etc/nginx/nginx.conf; then
       awk 'BEGIN{d=0} /^\\s*load_module/ && !d {print "load_module modules/ngx_stream_module.so;"; d=1} {print}' \
@@ -19549,7 +19549,7 @@ check_prereq() {
   # nginx dari repo distro tidak otomatis load modul stream; pastikan
   # ngx_stream_module.so dimuat sebelum blok stream dipakai
   if ! nginx -V 2>&1 | grep -q -- '--with-stream' && [ -f /usr/lib/nginx/modules/ngx_stream_module.so ]; then
-    if ! grep -qs 'ngx_stream_module\.so' /etc/nginx/nginx.conf /etc/nginx/modules-enabled/*.conf 2>/dev/null; then
+    if ! grep -qs 'ngx_stream_module\.so' /etc/nginx/nginx.conf 2>/dev/null && ! { grep -rqs 'ngx_stream_module\.so' /etc/nginx/modules-enabled/ 2>/dev/null && grep -qsE 'include[[:space:]][^;]*modules-enabled' /etc/nginx/nginx.conf 2>/dev/null; }; then
       warn "menambahkan load_module ngx_stream_module.so ke nginx.conf"
       if grep -qE '^\s*load_module' /etc/nginx/nginx.conf; then
         awk 'BEGIN{done=0} /^\s*load_module/ && !done {print "load_module modules/ngx_stream_module.so;"; done=1} {print}' \
