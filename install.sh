@@ -281,7 +281,8 @@ else
     echo -e "  ${RED}Bukan FQDN yang valid (tanpa http://, tanpa path).${RESET}"
   done
   printf "  Brand [%s]: " "$MYTUNNEL_BRAND"; read -r _b || _b=""
-  _b=$(printf '%s' "$_b" | tr -d '\r'); [ -n "$_b" ] && MYTUNNEL_BRAND="$_b"
+  _b=$(printf '%s' "$_b" | tr -d '\r')
+  if [ -n "$_b" ]; then MYTUNNEL_BRAND="$_b"; else echo -e "  Otomatis ${GREEN}$MYTUNNEL_BRAND${RESET}"; fi
   echo -e "${BOLD}└──────────────────────────────────────────────────────────┘${RESET}"
   echo -e "  Ringkasan: OS $OS $VER | Domain ${MYTUNNEL_DOMAIN:-(-)} | Brand $MYTUNNEL_BRAND"
   echo -e "  ${YELLOW}Yang diubah: paket, UFW, BBR, nginx, Xray, Dropbear, cert, cron, user sistem.${RESET}"
@@ -7955,33 +7956,33 @@ $http_listens
   # gRPC also on plain HTTP (h2c) for :80/:8080 fallback — allow gun via 80
   location ~ ^/vmess/.* {
     grpc_pass grpc://127.0.0.1:10011;
-    grpc_set_header X-Forwarded-For $cf_ip;
-    grpc_set_header X-Real-IP $cf_ip;
+    grpc_set_header X-Forwarded-For \$cf_ip;
+    grpc_set_header X-Real-IP \$cf_ip;
   }
   location ~ ^/vless/.* {
     grpc_pass grpc://127.0.0.1:10012;
-    grpc_set_header X-Forwarded-For $cf_ip;
-    grpc_set_header X-Real-IP $cf_ip;
+    grpc_set_header X-Forwarded-For \$cf_ip;
+    grpc_set_header X-Real-IP \$cf_ip;
   }
   location ~ ^/trojan/.* {
     grpc_pass grpc://127.0.0.1:10013;
-    grpc_set_header X-Forwarded-For $cf_ip;
-    grpc_set_header X-Real-IP $cf_ip;
+    grpc_set_header X-Forwarded-For \$cf_ip;
+    grpc_set_header X-Real-IP \$cf_ip;
   }
   location = /vmess.Tun {
     grpc_pass grpc://127.0.0.1:10011;
-    grpc_set_header X-Forwarded-For $cf_ip;
-    grpc_set_header X-Real-IP $cf_ip;
+    grpc_set_header X-Forwarded-For \$cf_ip;
+    grpc_set_header X-Real-IP \$cf_ip;
   }
   location = /vless.Tun {
     grpc_pass grpc://127.0.0.1:10012;
-    grpc_set_header X-Forwarded-For $cf_ip;
-    grpc_set_header X-Real-IP $cf_ip;
+    grpc_set_header X-Forwarded-For \$cf_ip;
+    grpc_set_header X-Real-IP \$cf_ip;
   }
   location = /trojan.Tun {
     grpc_pass grpc://127.0.0.1:10013;
-    grpc_set_header X-Forwarded-For $cf_ip;
-    grpc_set_header X-Real-IP $cf_ip;
+    grpc_set_header X-Forwarded-For \$cf_ip;
+    grpc_set_header X-Real-IP \$cf_ip;
   }
 
   location / {
@@ -8026,34 +8027,34 @@ $https_listens
   # gRPC - wajib http2, path /<serviceName>/Tun (client pakai mode gun)
   location ~ ^/vmess/.* {
     grpc_pass grpc://127.0.0.1:10011;
-    grpc_set_header X-Forwarded-For $cf_ip;
-    grpc_set_header X-Real-IP $cf_ip;
+    grpc_set_header X-Forwarded-For \$cf_ip;
+    grpc_set_header X-Real-IP \$cf_ip;
   }
   location ~ ^/vless/.* {
     grpc_pass grpc://127.0.0.1:10012;
-    grpc_set_header X-Forwarded-For $cf_ip;
-    grpc_set_header X-Real-IP $cf_ip;
+    grpc_set_header X-Forwarded-For \$cf_ip;
+    grpc_set_header X-Real-IP \$cf_ip;
   }
   location ~ ^/trojan/.* {
     grpc_pass grpc://127.0.0.1:10013;
-    grpc_set_header X-Forwarded-For $cf_ip;
-    grpc_set_header X-Real-IP $cf_ip;
+    grpc_set_header X-Forwarded-For \$cf_ip;
+    grpc_set_header X-Real-IP \$cf_ip;
   }
   # fallback exact serviceName tanpa trailing (beberapa client)
   location = /vmess.Tun {
     grpc_pass grpc://127.0.0.1:10011;
-    grpc_set_header X-Forwarded-For $cf_ip;
-    grpc_set_header X-Real-IP $cf_ip;
+    grpc_set_header X-Forwarded-For \$cf_ip;
+    grpc_set_header X-Real-IP \$cf_ip;
   }
   location = /vless.Tun {
     grpc_pass grpc://127.0.0.1:10012;
-    grpc_set_header X-Forwarded-For $cf_ip;
-    grpc_set_header X-Real-IP $cf_ip;
+    grpc_set_header X-Forwarded-For \$cf_ip;
+    grpc_set_header X-Real-IP \$cf_ip;
   }
   location = /trojan.Tun {
     grpc_pass grpc://127.0.0.1:10013;
-    grpc_set_header X-Forwarded-For $cf_ip;
-    grpc_set_header X-Real-IP $cf_ip;
+    grpc_set_header X-Forwarded-For \$cf_ip;
+    grpc_set_header X-Real-IP \$cf_ip;
   }
 
   location / {
@@ -19741,48 +19742,48 @@ server {
 
   location ~ ^/vmess/.* {
     grpc_pass grpc://127.0.0.1:10011;
-    grpc_set_header X-Forwarded-For $cf_ip;
-    grpc_set_header X-Real-IP $cf_ip;
+    grpc_set_header X-Forwarded-For \$cf_ip;
+    grpc_set_header X-Real-IP \$cf_ip;
     grpc_set_header Host \$host;
     grpc_read_timeout 3600s;
     grpc_send_timeout 3600s;
   }
   location ~ ^/vless/.* {
     grpc_pass grpc://127.0.0.1:10012;
-    grpc_set_header X-Forwarded-For $cf_ip;
-    grpc_set_header X-Real-IP $cf_ip;
+    grpc_set_header X-Forwarded-For \$cf_ip;
+    grpc_set_header X-Real-IP \$cf_ip;
     grpc_set_header Host \$host;
     grpc_read_timeout 3600s;
     grpc_send_timeout 3600s;
   }
   location ~ ^/trojan/.* {
     grpc_pass grpc://127.0.0.1:10013;
-    grpc_set_header X-Forwarded-For $cf_ip;
-    grpc_set_header X-Real-IP $cf_ip;
+    grpc_set_header X-Forwarded-For \$cf_ip;
+    grpc_set_header X-Real-IP \$cf_ip;
     grpc_set_header Host \$host;
     grpc_read_timeout 3600s;
     grpc_send_timeout 3600s;
   }
   location = /vmess.Tun {
     grpc_pass grpc://127.0.0.1:10011;
-    grpc_set_header X-Forwarded-For $cf_ip;
-    grpc_set_header X-Real-IP $cf_ip;
+    grpc_set_header X-Forwarded-For \$cf_ip;
+    grpc_set_header X-Real-IP \$cf_ip;
     grpc_set_header Host \$host;
     grpc_read_timeout 3600s;
     grpc_send_timeout 3600s;
   }
   location = /vless.Tun {
     grpc_pass grpc://127.0.0.1:10012;
-    grpc_set_header X-Forwarded-For $cf_ip;
-    grpc_set_header X-Real-IP $cf_ip;
+    grpc_set_header X-Forwarded-For \$cf_ip;
+    grpc_set_header X-Real-IP \$cf_ip;
     grpc_set_header Host \$host;
     grpc_read_timeout 3600s;
     grpc_send_timeout 3600s;
   }
   location = /trojan.Tun {
     grpc_pass grpc://127.0.0.1:10013;
-    grpc_set_header X-Forwarded-For $cf_ip;
-    grpc_set_header X-Real-IP $cf_ip;
+    grpc_set_header X-Forwarded-For \$cf_ip;
+    grpc_set_header X-Real-IP \$cf_ip;
     grpc_set_header Host \$host;
     grpc_read_timeout 3600s;
     grpc_send_timeout 3600s;
