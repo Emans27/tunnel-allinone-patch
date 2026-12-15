@@ -115,7 +115,10 @@ preflight() {
     if ! command -v apt-get >/dev/null 2>&1; then
       _preflight_fail "nginx belum terpasang & apt-get tidak ada" "pasang nginx + libnginx-mod-stream secara manual lalu jalankan ulang"
     fi
-    _preflight_warn "nginx belum terpasang — akan dipasang otomatis oleh installer (nginx + libnginx-mod-stream)"
+    # INFO (bukan peringatan): di VPS baru nginx memang belum ada, dan installer
+    # akan memasangnya di tahap [8/13]. Sengaja tanpa prefix "!" agar tidak
+    # terbaca seperti error.
+    echo -e "  nginx: belum terpasang — akan dipasang otomatis (nginx + libnginx-mod-stream) ${GREEN}✓${RESET}"
   elif nginx -V 2>&1 | grep -q -- '--with-stream[^=]'; then
     echo -e "  nginx stream: ${GREEN}static ✓${RESET}"
   elif nginx -V 2>&1 | grep -q -- '--with-stream=dynamic' || [ -f /usr/lib/nginx/modules/ngx_stream_module.so ]; then
@@ -280,9 +283,20 @@ else
     if _valid_fqdn "$_d"; then MYTUNNEL_DOMAIN="$_d"; _dns_hint "$_d"; break; fi
     echo -e "  ${RED}Bukan FQDN yang valid (tanpa http://, tanpa path).${RESET}"
   done
-  printf "  Brand [%s]: " "$MYTUNNEL_BRAND"; read -r _b || _b=""
-  _b=$(printf '%s' "$_b" | tr -d '\r')
-  if [ -n "$_b" ]; then MYTUNNEL_BRAND="$_b"; else echo -e "  Otomatis ${GREEN}$MYTUNNEL_BRAND${RESET}"; fi
+  _brand_locked=0
+  [ -f "${ETC}/config/brand.txt" ] && lsattr "${ETC}/config/brand.txt" 2>/dev/null | grep -q 'i' && _brand_locked=1
+  if [ "$_brand_locked" = "1" ] || [ -f "${ETC}/config/brand.txt" ]; then
+    # Brand sudah tersimpan (atau terkunci chattr +i) -> jangan tanya lagi.
+    if [ "$_brand_locked" = "1" ]; then
+      echo -e "  Brand [${MYTUNNEL_BRAND}]: ${GREEN}terkunci permanen${RESET}"
+    else
+      echo -e "  Brand [${MYTUNNEL_BRAND}]: ${GREEN}Otomatis (tersimpan)${RESET}"
+    fi
+  else
+    printf "  Brand [%s]: " "$MYTUNNEL_BRAND"; read -r _b || _b=""
+    _b=$(printf '%s' "$_b" | tr -d '\r')
+    if [ -n "$_b" ]; then MYTUNNEL_BRAND="$_b"; else echo -e "  Otomatis ${GREEN}$MYTUNNEL_BRAND${RESET}"; fi
+  fi
   echo -e "${BOLD}└──────────────────────────────────────────────────────────┘${RESET}"
   echo -e "  Ringkasan: OS $OS $VER | Domain ${MYTUNNEL_DOMAIN:-(-)} | Brand $MYTUNNEL_BRAND"
   echo -e "  ${YELLOW}Yang diubah: paket, UFW, BBR, nginx, Xray, Dropbear, cert, cron, user sistem.${RESET}"
