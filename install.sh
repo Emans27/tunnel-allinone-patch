@@ -3612,11 +3612,12 @@ show_status() {
   # supaya tidak bergantung pada dugaan jumlah spasi manual.
   _box_top
   local _s _pad
-  _s=$(printf "XRAY %-4s  SSH %-4s  WEB %-4s" "$xray" "$sshws" "$nginx")
+  # label ketiga = NGINX (bukan "WEB"); format "NGINX : ON"
+  _s=$(printf "XRAY %-3s  SSH %-3s  NGINX : %-3s" "$xray" "$sshws" "$nginx")
   # center blok status di dalam kotak
   _pad=$(( (BOX_W - ${#_s}) / 2 )); [ "$_pad" -lt 0 ] && _pad=0
   local _rpad=$(( BOX_W - ${#_s} - _pad )); [ "$_rpad" -lt 0 ] && _rpad=0
-  printf "%s│${RESET}%*s%sXRAY${RESET} %-4s  %sSSH${RESET} %-4s  %sWEB${RESET} %-4s%*s%s│${RESET}\n" \
+  printf "%s│${RESET}%*s%sXRAY${RESET} %-3s  %sSSH${RESET} %-3s  %sNGINX${RESET} : %-3s%*s%s│${RESET}\n" \
     "$BLUE" "$_pad" "" "$xcol" "$xray" "$scol" "$sshws" "$ncol" "$nginx" "$_rpad" "" "$BLUE"
   _box_bottom
 }
@@ -18060,12 +18061,12 @@ render_login_dashboard(){
 
   # 4) status layanan — satu baris, di tengah
   local _splain _spad _spad_r
-  # teks polos (tanpa warna) untuk menghitung padding: XRAY ON   SSH ON   WEB ON
-  _splain=$(printf "XRAY %-4s  SSH %-4s  WEB %-4s" "$xray" "$sshws" "$loadblc")
+  # teks polos (tanpa warna) untuk menghitung padding: XRAY ON   SSH ON   NGINX : ON
+  _splain=$(printf "XRAY %-3s  SSH %-3s  NGINX : %-3s" "$xray" "$sshws" "$loadblc")
   _spad=$(( (BOX_W - ${#_splain}) / 2 )); [ "$_spad" -lt 0 ] && _spad=0
   _spad_r=$(( BOX_W - ${#_splain} - _spad )); [ "$_spad_r" -lt 0 ] && _spad_r=0
   _box_mid
-  printf "%s│${RESET}%*s%sXRAY${RESET} %-4s  %sSSH${RESET} %-4s  %sWEB${RESET} %-4s%*s%s│${RESET}\n" \
+  printf "%s│${RESET}%*s%sXRAY${RESET} %-3s  %sSSH${RESET} %-3s  %sNGINX${RESET} : %-3s%*s%s│${RESET}\n" \
     "$BLUE" "$_spad" "" "$xcol" "$xray" "$scol" "$sshws" "$lcol" "$loadblc" "$_spad_r" "" "$BLUE"
   _box_bottom
 
@@ -18158,7 +18159,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v2026.12.23c"
+_mt_version="v2026.12.23d"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')

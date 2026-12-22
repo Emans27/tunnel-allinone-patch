@@ -1,3 +1,9 @@
+## v2026.12.23d — label status "WEB" diganti "NGINX"
+
+Baris status di dashboard login dan menu utama: `XRAY ON  SSH ON  WEB ON` ->
+`XRAY ON  SSH ON  NGINX : ON` (format sama untuk nilai OFF). Padding dihitung
+ulang (lebar kolom 3) supaya kotak tetap 60 kolom dan tetap di tengah.
+
 ## v2026.12.23c — `grep: (standard input): binary file matches`
 
 Gejala: di tengah instalasi muncul `grep: (standard input): binary file matches`
