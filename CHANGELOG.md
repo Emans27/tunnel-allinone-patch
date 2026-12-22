@@ -1,3 +1,10 @@
+## v2026.12.22g — dashboard login tanpa blok trafik
+
+Blok MONTH/RX/TX/DAY/RX/TX/TRAFFIC dihapus dari dashboard login (`login.sh`),
+beserta pengambilan datanya (`get_traffic_month`, `get_traffic_day`,
+`get_traffic_rx_tx`, `get_live_speed`, `month_name`) yang jadi sia-sia.
+Menu `show_sysinfo` di `menu/main.sh` TIDAK diubah (masih menampilkan trafik).
+
 ## v2026.12.22f — fix SSH putus sendiri tiap 5-40s (tlsmux timeout)
 
 `mytunnel-tlsmux.py` menyetel `conn.settimeout(5)` untuk fase deteksi paket awal.

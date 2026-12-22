@@ -17974,25 +17974,6 @@ render_login_dashboard(){
   domain=$(get_domain 2>/dev/null || echo "-")
   uptime=$(get_uptime 2>/dev/null || echo "-")
 
-  # traffic
-  local month_val day_val m_rx m_tx d_rx d_tx live_speed
-  # try sysinfo functions if exist
-  if command -v get_traffic_month >/dev/null 2>&1; then month_val=$(get_traffic_month 2>/dev/null || echo "-"); else month_val=$(get_traffic_month_fallback); fi
-  if command -v get_traffic_day >/dev/null 2>&1; then day_val=$(get_traffic_day 2>/dev/null || echo "-"); else day_val=$(get_traffic_day_fallback); fi
-  if command -v get_traffic_rx_tx >/dev/null 2>&1; then
-    local vn; vn=$(get_traffic_rx_tx 2>/dev/null || echo "MRX:[] MTX:[] DRX:[] DTX:[]")
-    # vnstat nilai berisi spasi ("421.67 GiB") -> ambil ant kurung siku, bukan split spasi
-    _v=${vn#*MRX:[}; m_rx=${_v%%]*}; _v=${vn#*MTX:[}; m_tx=${_v%%]*}
-    _v=${vn#*DRX:[}; d_rx=${_v%%]*}; _v=${vn#*DTX:[}; d_tx=${_v%%]*}
-    [ -z "$m_rx" ] && m_rx="-"; [ -z "$m_tx" ] && m_tx="-"
-    [ -z "$d_rx" ] && d_rx="-"; [ -z "$d_tx" ] && d_tx="-"
-  else
-    m_rx="-"; m_tx="-"; d_rx="-"; d_tx="-"
-  fi
-  live_speed=$(get_live_speed 2>/dev/null || echo "-")
-  # bulan nama
-  local month_name; month_name=$(date +%B 2>/dev/null || echo "")
-
   # service status - pakai LOADBLC untuk nginx/haproxy
   local xray sshws loadblc xcol scol lcol
   xray=$(svc_status xray 2>/dev/null || echo "OFF")
@@ -18100,17 +18081,7 @@ render_login_dashboard(){
   printf "%s│${RESET} ${CYAN}%-11s${RESET} : %-42s %s│${RESET}\n" "$BLUE" "DOMAIN"  "$(_tr "$domain")"  "$BLUE"
   printf "%s│${RESET} ${CYAN}%-11s${RESET} : %-42s %s│${RESET}\n" "$BLUE" "UPTIME"  "$(_tr "$uptime")"  "$BLUE"
 
-  # 3) trafik — tetap DI DALAM kotak yang sama
-  _box_mid
-  _mtag=""; [ -n "$month_name" ] && _mtag="[${month_name}]"
-  printf "%s│${RESET} ${GREEN}%-11s${RESET} : %-42s %s│${RESET}\n" "$BLUE" "MONTH" "$(_tr "${month_val}${_mtag:+   $_mtag}")" "$BLUE"
-  printf "%s│${RESET} ${GREEN}%-11s${RESET} : %-42s %s│${RESET}\n" "$BLUE" "RX"    "$(_tr "$m_rx")" "$BLUE"
-  printf "%s│${RESET} ${GREEN}%-11s${RESET} : %-42s %s│${RESET}\n" "$BLUE" "TX"    "$(_tr "$m_tx")" "$BLUE"
-  _dtag=""; _dtag_n=$(date +%A 2>/dev/null || echo ""); [ -n "$_dtag_n" ] && _dtag="[${_dtag_n}]"
-  printf "%s│${RESET} ${GREEN}%-11s${RESET} : %-42s %s│${RESET}\n" "$BLUE" "DAY"   "$(_tr "${day_val}${_dtag:+   $_dtag}")" "$BLUE"
-  printf "%s│${RESET} ${GREEN}%-11s${RESET} : %-42s %s│${RESET}\n" "$BLUE" "RX"    "$(_tr "$d_rx")" "$BLUE"
-  printf "%s│${RESET} ${GREEN}%-11s${RESET} : %-42s %s│${RESET}\n" "$BLUE" "TX"    "$(_tr "$d_tx")" "$BLUE"
-  printf "%s│${RESET} ${GREEN}%-11s${RESET} : %-42s %s│${RESET}\n" "$BLUE" "TRAFFIC" "$(_tr "$live_speed")" "$BLUE"
+  # 3) blok trafik (MONTH/RX/TX/DAY/TRAFFIC) dihapus dari dashboard login.
 
   # 4) status layanan — satu baris, di tengah
   local _splain _spad _spad_r
@@ -18211,7 +18182,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v2026.12.22f"
+_mt_version="v2026.12.22g"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
