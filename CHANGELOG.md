@@ -1,3 +1,14 @@
+## v2026.12.22d — UDP-Custom jadi opt-in (binary closed-source)
+
+`setup/udp-custom.sh` tidak lagi dijalankan otomatis saat install. Alasannya
+bukan bug: binary-nya closed-source tanpa lisensi (fork Hysteria v1 milik ePro
+Dev Team, tanpa repo sumber). Jalur UDP yang open-source sudah ada: badvpn-udpgw
+(BSD, port TCP 7300) dan ZiVPN.
+
+- Install normal: UDP-Custom dilewati (baris `udp-custom dilewati` hanya masuk log).
+- Butuh UDP-Custom? `MYTUNNEL_UDPCUSTOM=1 bash install.sh` atau menu -> UDP Custom.
+- SHA256 pin binary tetap dipertahankan di `setup/udp-custom.sh` bagi yang opt-in.
+
 ## v2026.12.22c — output install bersih + OHP dipin SHA256
 
 - **Baris edukasi tidak lagi muncul saat install**: Sumber/Checksum/Alternatif/
