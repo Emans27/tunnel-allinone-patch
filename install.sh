@@ -290,22 +290,10 @@ else
     if _valid_fqdn "$_d"; then MYTUNNEL_DOMAIN="$_d"; _dns_hint "$_d"; break; fi
     echo -e "  ${RED}Bukan FQDN yang valid (tanpa http://, tanpa path).${RESET}"
   done
-  _brand_locked=0
-  [ -f "${ETC}/config/brand.txt" ] && lsattr "${ETC}/config/brand.txt" 2>/dev/null | grep -q 'i' && _brand_locked=1
-  if [ "$_brand_locked" = "1" ] || [ -f "${ETC}/config/brand.txt" ]; then
-    # Brand sudah tersimpan (atau terkunci chattr +i) -> jangan tanya lagi.
-    if [ "$_brand_locked" = "1" ]; then
-      echo -e "  Brand [${MYTUNNEL_BRAND}]: ${GREEN}terkunci permanen${RESET}"
-    else
-      echo -e "  Brand [${MYTUNNEL_BRAND}]: ${GREEN}Otomatis (tersimpan)${RESET}"
-    fi
-  else
-    printf "  Brand [%s]: " "$MYTUNNEL_BRAND"; read -r _b || _b=""
-    _b=$(printf '%s' "$_b" | tr -d '\r')
-    if [ -n "$_b" ]; then MYTUNNEL_BRAND="$_b"; else echo -e "  Otomatis ${GREEN}$MYTUNNEL_BRAND${RESET}"; fi
-  fi
+  # Brand TIDAK ditanya: otomatis SUNEK VPN (atau nilai tersimpan). Ganti hanya
+  # lewat --brand / MYTUNNEL_BRAND bila memang perlu.
   echo -e "${BOLD}└──────────────────────────────────────────────────────────┘${RESET}"
-  echo -e "  Ringkasan: OS $OS $VER | Domain ${MYTUNNEL_DOMAIN:-(-)} | Brand $MYTUNNEL_BRAND"
+  echo -e "  Ringkasan: OS $OS $VER | Domain ${MYTUNNEL_DOMAIN:-(-)} | Brand $MYTUNNEL_BRAND (otomatis)"
   echo -e "  ${YELLOW}Yang diubah: paket, UFW, BBR, nginx, Xray, Dropbear, cert, cron, user sistem.${RESET}"
   printf "  Lanjut install? [Y/n]: "; read -r _ans || _ans=""
   case "$_ans" in n|N|no|NO) echo "  Dibatalkan."; exit 0;; esac
@@ -366,7 +354,7 @@ echo -e "${CYAN}[3/13] Tulis config, lib, menu, setup, cron...${RESET}"
 _bg_locked=0; lsattr "$ETC/config/brand.txt" 2>/dev/null | grep -q "i" && _bg_locked=1
 if [ -n "$MYTUNNEL_BRAND" ]; then
   if [ "$_bg_locked" = "1" ]; then
-    echo -e "${YELLOW}Brand terkunci permanen — --brand diabaikan${RESET}" 2>/dev/null || true
+    : # brand.txt immutable (chattr +i): nilai tersimpan dipakai, tanpa pesan
   else
     echo "$MYTUNNEL_BRAND" > "$ETC/config/brand.txt" 2>/dev/null || true
     chmod 644 "$ETC/config/brand.txt" 2>/dev/null || true

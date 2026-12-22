@@ -1,3 +1,17 @@
+## v2026.12.22 — preflight senyap + brand otomatis tanpa prompt
+
+- `preflight()` tidak lagi mencetak 8 baris yang selalu lolos tiap instalasi.
+  Cek yang lolos lewat `_pf_ok()` (senyap); peringatan `!` dan `✗ PREFLIGHT
+  GAGAL` tetap tampil. Detail lengkap: `--verbose` / `MYTUNNEL_VERBOSE=1`.
+- "domain belum diisi" jadi info, bukan peringatan: domain memang ditanya
+  tepat setelah preflight.
+- Virtualisasi/Arch ikut senyap (hanya di `--verbose`).
+- Prompt `Brand [SUNEK VPN]:` dihapus — brand selalu otomatis dari
+  `config/brand.txt` (default `SUNEK VPN`). Ganti hanya via
+  `--brand`/`MYTUNNEL_BRAND`.
+- Pesan `Brand terkunci permanen — --brand diabaikan` dihapus (nilai tersimpan
+  tetap dipakai apa adanya).
+
 ## v2026.12.11 (lanjutan 4) — profil install: domain ditanya di awal
 
 Dulu installer memaksa `AUTO_YES=1`, sehingga `setup/domain.sh` selalu menganggap
