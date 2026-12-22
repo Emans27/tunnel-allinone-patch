@@ -1,3 +1,14 @@
+## v2026.12.22f — fix SSH putus sendiri tiap 5-40s (tlsmux timeout)
+
+`mytunnel-tlsmux.py` menyetel `conn.settimeout(5)` untuk fase deteksi paket awal.
+Jalur CONNECT sudah me-reset ke `None` sebelum pipe, tapi jalur GENERIK (SSH
+langsung ke dropbear) LUPA. Akibatnya `recv()` di pipe melempar `socket.timeout`
+begitu idle 5 detik -> sesi diputus walau server hidup (log:
+`s2c pipe exc timed out`). Dropbear `-K 10` mengirim keepalive tiap 10s, jadi
+5s < 10s dan klien selalu reconnect (terlihat di auth.log: login, Exit, login).
+
+Sekarang kedua socket di-reset ke `None` sebelum pipe di jalur generik juga.
+
 ## v2026.12.22e — label versi seragam: SUNEK-VPN v2026.x
 
 Dashboard login (`login.sh`) dan menu (`show_version`) menampilkan versi beda

@@ -11447,6 +11447,16 @@ def handle(conn, addr):
         try: conn.close()
         except: pass
         return
+    # WAJIB: buang timeout dari fase deteksi (conn.settimeout(5) di awal handle).
+    # Tanpa ini recv() di pipe melempar socket.timeout tiap 5s idle -> sesi SSH
+    # putus sendiri walau server tidak reboot (dropbear -K 10 kirim keepalive
+    # tiap 10s, jadi 5s < 10s selalu kena). Jalur CONNECT sudah reset; jalur
+    # generik ini yang dulu lupa.
+    try:
+        conn.settimeout(None)
+        upstream.settimeout(None)
+    except Exception:
+        pass
     t1=threading.Thread(target=pipe, args=(conn, upstream, f"{peer} c2s"), daemon=True)
     t2=threading.Thread(target=pipe, args=(upstream, conn, f"{peer} s2c"), daemon=True)
     t1.start(); t2.start()
@@ -18201,7 +18211,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v2026.12.22e"
+_mt_version="v2026.12.22f"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
