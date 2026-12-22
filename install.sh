@@ -3570,7 +3570,7 @@ show_status() {
 show_version() {
   local version client expiry
   version=$(cat "$BASE/config/version.txt" 2>/dev/null || cat /etc/mytunnel/config/version.txt 2>/dev/null || echo "v1.8.0")
-  version="SUNEK-VPN $version"
+  case "$version" in SUNEK-VPN*) ;; *) version="SUNEK-VPN $version" ;; esac
   client="SUNEK"
   expiry=$(get_expiry 2>/dev/null || echo "-")
   _box_top
@@ -18004,7 +18004,9 @@ render_login_dashboard(){
   # version info
   local version client expiry
   version=$(cat "$ETC_BASE/config/version.txt" 2>/dev/null || cat /etc/mytunnel/config/version.txt 2>/dev/null || echo "v1.8.0")
-  # Format versi: SPv07.01.26 -> kita pakai SUNEK-VPN prefix, tampil apa adanya
+  # Prefix SUNEK-VPN SAMA dengan menu -> show_version (dulu dashboard telanjang
+  # "v2026.x" sementara menu "SUNEK-VPN v2026.x", jadi terlihat beda versi).
+  case "$version" in SUNEK-VPN*) ;; *) version="SUNEK-VPN $version" ;; esac
   # Client Name: label brand, bukan IP VPS
   client="SUNEK"
   expiry=$(get_expiry 2>/dev/null || echo "-")
@@ -18199,7 +18201,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v2026.12.22d"
+_mt_version="v2026.12.22e"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')

@@ -1,3 +1,10 @@
+## v2026.12.22e — label versi seragam: SUNEK-VPN v2026.x
+
+Dashboard login (`login.sh`) dan menu (`show_version`) menampilkan versi beda
+format: dashboard "v2026.x" telanjang, menu "SUNEK-VPN v2026.x". Sekarang
+keduanya memakai prefix `SUNEK-VPN ` (prefix hanya ditambah bila belum ada,
+jadi `version.txt` yang sudah berprefix tidak jadi dobel).
+
 ## v2026.12.22d — UDP-Custom jadi opt-in (binary closed-source)
 
 `setup/udp-custom.sh` tidak lagi dijalankan otomatis saat install. Alasannya
