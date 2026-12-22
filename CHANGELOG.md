@@ -1,3 +1,9 @@
+## v2026.12.22h — dashboard login tanpa bar CPU/RAM/SSD
+
+Kotak status bar (CPU/RAM/SSD + `sleep 0.5` untuk sampling CPU) dihapus dari
+`login.sh`. Efek samping: login lebih cepat 0.5s. Helper `_pct_color` dan
+`_resbar_row` ikut dibuang (tidak dipakai di tempat lain). Menu tidak berubah.
+
 ## v2026.12.22g — dashboard login tanpa blok trafik
 
 Blok MONTH/RX/TX/DAY/RX/TX/TRAFFIC dihapus dari dashboard login (`login.sh`),

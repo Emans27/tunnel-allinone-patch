@@ -18018,20 +18018,6 @@ render_login_dashboard(){
   fi
   BOX_W=${BOX_W:-58}
 
-  # baris status bar (CPU/RAM/SSD): bangun versi polos, ukur, lalu pad -> tepat BOX_W
-  _pct_color(){ local p="${1:-0}"; if [ "$p" -ge 86 ]; then printf '%s' "$RED"; elif [ "$p" -ge 60 ]; then printf '%s' "$YELLOW"; else printf '%s' "$GREEN"; fi; }
-  _resbar_row(){
-    local label="${1:-}" pct="${2:-0}" detail="${3:-}"
-    local bw=12 fill empty bar plain pad
-    fill=$(( pct * bw / 100 )); [ "$fill" -gt "$bw" ] && fill=$bw; [ "$fill" -lt 0 ] && fill=0
-    empty=$(( bw - fill ))
-    bar="[$(printf '%*s' "$fill" '' | tr ' ' '#')$(printf '%*s' "$empty" '' | tr ' ' '-')]"
-    plain=$(printf ' %-6s %s %3s%% %s' "$label" "$bar" "$pct" "$detail")
-    pad=$(( BOX_W - ${#plain} )); [ "$pad" -lt 0 ] && pad=0
-    printf "%s│${RESET}%s${CYAN}%-6s${RESET} %s$(_pct_color "$pct")%s${RESET} %3s%% %s%*s%s│${RESET}\n" \
-      "$BLUE" " " "$label" "" "$bar" "$pct" "$detail" "$pad" "" "$BLUE"
-  }
-
   local _tr _lbl
   _tr(){ local v="${1:-}"; [ "${#v}" -gt 42 ] && v="${v:0:42}"; printf '%s' "$v"; }
 
@@ -18040,35 +18026,7 @@ render_login_dashboard(){
   center_in_box "$brand" "$BOLD"
   _box_bottom
 
-  # 1b) status bar CPU/RAM/SSD (total & sisa) - SATU snapshot, tanpa animasi
-  local _cpu _cpu_free _ram_tot _ram_av _ram_used _ram_p _ram_det
-  local _dsk_tot _dsk_used _dsk_free _dsk_p _dsk_det
-  # CPU: baca /proc/stat 2x (metode htop). Grep baris "cpu" agregat: dua `read`
-  # ke file sama share FD (yang ke-2 nyasar ke baris cpu0 per-core).
-  local _cpl _u1 _n1 _s1 _i1 _w1 _ir1 _so1 _st1 _u2 _n2 _s2 _i2 _w2 _ir2 _so2 _st2 _dt
-  _cpl=$(grep '^cpu ' /proc/stat); set -- $_cpl
-  _u1=$2; _n1=$3; _s1=$4; _i1=$5; _w1=$6; _ir1=$7; _so1=$8; _st1=$9
-  sleep 0.5
-  _cpl=$(grep '^cpu ' /proc/stat); set -- $_cpl
-  _u2=$2; _n2=$3; _s2=$4; _i2=$5; _w2=$6; _ir2=$7; _so2=$8; _st2=$9
-  _dt=$(( (_u2+_n2+_s2+_i2+_w2+_ir2+_so2+_st2) - (_u1+_n1+_s1+_i1+_w1+_ir1+_so1+_st1) ))
-  [ "$_dt" -gt 0 ] && _cpu=$(( 100 - 100*(_i2-_i1)/_dt )) || _cpu=0
-  [ "$_cpu" -lt 0 ] && _cpu=0; [ "$_cpu" -gt 100 ] && _cpu=100; _cpu_free=$(( 100 - _cpu ))
-  read -r _ram_tot _ram_av <<< "$(free -m 2>/dev/null | awk '/^Mem:/ {a=($7>0?$7:$4); print $2" "a}')"
-  [ -z "$_ram_tot" ] && _ram_tot=0; [ -z "$_ram_av" ] && _ram_av=0
-  _ram_used=$(( _ram_tot - _ram_av )); [ "$_ram_used" -lt 0 ] && _ram_used=0
-  [ "$_ram_tot" -gt 0 ] && _ram_p=$(( _ram_used * 100 / _ram_tot )) || _ram_p=0
-  _ram_det=$(awk -v t="$_ram_tot" -v a="$_ram_av" 'BEGIN{printf "%.1fG/%.1fG", t/1024, a/1024}')
-  read -r _dsk_tot _dsk_used _dsk_free <<< "$(df -Pm / 2>/dev/null | awk 'NR==2 {print $2" "$3" "$4}')"
-  [ -z "$_dsk_tot" ] && _dsk_tot=0; [ -z "$_dsk_free" ] && _dsk_free=0
-  [ "$_dsk_tot" -gt 0 ] && _dsk_p=$(( _dsk_used * 100 / _dsk_tot )) || _dsk_p=0
-  _dsk_det=$(awk -v t="$_dsk_tot" -v f="$_dsk_free" 'BEGIN{printf "%.1fG/%.1fG", t/1024, f/1024}')
-
-  _box_top
-  _resbar_row "CPU" "$_cpu" "$(printf '%d%% free' "$_cpu_free")"
-  _resbar_row "RAM" "$_ram_p" "$_ram_det"
-  _resbar_row "SSD" "$_dsk_p" "$_dsk_det"
-  _box_bottom
+  # 1b) status bar CPU/RAM/SSD dihapus dari dashboard login (permintaan pemilik).
 
   # 2) info sistem
   _box_top
@@ -18182,7 +18140,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v2026.12.22g"
+_mt_version="v2026.12.22h"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
