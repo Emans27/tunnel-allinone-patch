@@ -42,8 +42,8 @@ _mt_step() {
   wait "$_pid" || _rc=$?
   # catat penuh ke LOG
   cat "$_tmp" >> "$LOG" 2>/dev/null || true
-  # tampilkan hanya baris penting ke terminal
-  _mt_show < "$_tmp"
+  # tampilkan hanya baris penting ke terminal; --verbose = tampilkan semua
+  if [ "${MYTUNNEL_VERBOSE:-0}" = "1" ]; then cat "$_tmp"; else _mt_show < "$_tmp"; fi
   # bila gagal: tampilkan ekor output agar penyebab tak tersembunyi
   if [ "$_rc" != "0" ]; then
     echo -e "  ${YELLOW}— output terakhir —${RESET}" >&2
@@ -219,12 +219,17 @@ while [[ $# -gt 0 ]]; do
     --brand=*) MYTUNNEL_BRAND="${1#*=}"; shift;;
     --yes|-y) AUTO_YES=1; MYTUNNEL_YES=1; shift;;
     --no-deps) NO_DEPS=1; shift;;
-    --verbose|-v) MYTUNNEL_VERBOSE=1; PF_VERBOSE=1; shift;;
+    --verbose|-v) MYTUNNEL_VERBOSE=1; PF_VERBOSE=1; MYTUNNEL_QUIET=0; export MYTUNNEL_QUIET; shift;;
     --help|-h) echo "Usage: bash install.sh [--domain example.com] [--brand \"My Brand\"] [--yes] [--no-deps] [--verbose]"; echo " Env: MYTUNNEL_DOMAIN, MYTUNNEL_BRAND, MYTUNNEL_EXPIRY=2099-12-31, MYTUNNEL_YES=1, MYTUNNEL_VERBOSE=1, MYTUNNEL_PREFIX=/tmp/test (test mode)"; echo " Copy-paste (non-interaktif): bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/Emans27/tunnel-allinone-patch/main/install.sh)\" --domain example.com --brand \"My Brand\" --yes"; echo " Interaktif: curl -fsSL -o install.sh https://raw.githubusercontent.com/Emans27/tunnel-allinone-patch/main/install.sh && chmod +x install.sh && bash install.sh"; exit 0;;
     *) echo -e "${YELLOW}Arg tidak dikenal: $1${RESET}" >&2; shift;;
   esac
 done
 [ "$MYTUNNEL_YES" = "1" ] && AUTO_YES=1
+# Mode senyap untuk seluruh skrip setup yang dipanggil installer: baris edukasi
+# (sumber/checksum/peringatan) tidak dicetak. --verbose membatalkannya.
+MYTUNNEL_QUIET="${MYTUNNEL_QUIET:-1}"
+[ "${MYTUNNEL_VERBOSE:-0}" = "1" ] && MYTUNNEL_QUIET=0
+export MYTUNNEL_QUIET
 export MYTUNNEL_DOMAIN MYTUNNEL_BRAND MYTUNNEL_YES
 # BAGIAN D-4: hanya HTTPS (sudah enforced di setup/*.sh; http:// hanya 127.0.0.1 internal)
 # Preflight menyeluruh — OS, root, nginx+stream, port, domain, internet, disk.
@@ -7143,6 +7148,12 @@ for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh"; do [ -f "$f" ] && . "$f" 2>
 RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
 CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 
+# Baris edukasi (sumber/checksum/peringatan lisensi/backup) hanya dicetak saat
+# skrip dipanggil MANUAL atau dengan MYTUNNEL_VERBOSE=1. Installer otomatis
+# menyalakan MYTUNNEL_QUIET=1 supaya terminal hanya berisi proses instalasi.
+_q() { [ "${MYTUNNEL_QUIET:-0}" = "1" ] && return 0; echo -e "$@"; }
+
+
 die() { echo -e "${RED}✗ $1${RESET}" | tee -a "$LOG" 2>/dev/null || true; echo -e "${YELLOW}Penyebab: $2${RESET}" >&2; exit 1; }
 
 install_xray() {
@@ -7170,7 +7181,7 @@ write_config() {
     local bak
     bak="$XRAY_CFG.bak-$(date +%Y%m%d-%H%M%S)"
     cp -a "$XRAY_CFG" "$bak" 2>/dev/null || true
-    echo -e "${YELLOW}Backup config lama: $bak${RESET}"
+    _q "${YELLOW}Backup config lama: $bak${RESET}"
   fi
   local keep_vmess_ws="[]" keep_vmess_grpc="[]" keep_vmess_hu="[]"
   local keep_vless_ws="[]" keep_vless_grpc="[]" keep_vless_hu="[]"
@@ -7538,6 +7549,12 @@ NGINX_MAIN="$NGINX_CONF_DIR/nginx.conf"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
 RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
 CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
+
+# Baris edukasi (sumber/checksum/peringatan lisensi/backup) hanya dicetak saat
+# skrip dipanggil MANUAL atau dengan MYTUNNEL_VERBOSE=1. Installer otomatis
+# menyalakan MYTUNNEL_QUIET=1 supaya terminal hanya berisi proses instalasi.
+_q() { [ "${MYTUNNEL_QUIET:-0}" = "1" ] && return 0; echo -e "$@"; }
+
 
 die() { echo -e "${RED}✗ $1${RESET}" | tee -a "$LOG" 2>/dev/null || true; echo -e "${YELLOW}Penyebab: $2${RESET}" >&2; exit 1; }
 
@@ -7955,7 +7972,7 @@ REALIP_EOF
     local bak
     bak="$NGINX_SITE.bak-$(date +%Y%m%d-%H%M%S)"
     cp -a "$NGINX_SITE" "$bak" 2>/dev/null || true
-    echo -e "${YELLOW}Backup nginx conf: $bak${RESET}"
+    _q "${YELLOW}Backup nginx conf: $bak${RESET}"
   fi
   if [ -n "$BASE" ]; then
     mkdir -p "$(dirname "$NGINX_MAIN")" 2>/dev/null || true
@@ -8533,6 +8550,12 @@ SSHD_CFG="${BASE}/etc/ssh/sshd_config"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
 RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"; CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 
+# Baris edukasi (sumber/checksum/peringatan lisensi/backup) hanya ditampilkan
+# saat skrip dipanggil MANUAL atau dengan --verbose. Installer otomatis
+# menyalakan MYTUNNEL_QUIET=1 supaya terminal hanya berisi proses install.
+_q() { [ "${MYTUNNEL_QUIET:-0}" = "1" ] && return 0; echo -e "$@"; }
+
+
 die() { echo -e "${RED}✗ $1${RESET}" | tee -a "$LOG" 2>/dev/null || true; echo -e "${YELLOW}Penyebab: $2${RESET}" >&2; exit 1; }
 
 get_port() {
@@ -8552,7 +8575,7 @@ backup_cfg() {
     local bak
     bak="${SSHD_CFG}.bak-$(date +%Y%m%d-%H%M%S 2>/dev/null)"
     cp -a "$SSHD_CFG" "$bak" 2>/dev/null || true
-    echo -e "${YELLOW}Backup sshd: $bak${RESET}"
+    _q "${YELLOW}Backup sshd: $bak${RESET}"
     echo "$bak"
   fi
 }
@@ -8810,6 +8833,12 @@ PF="${ETC}/config/ports.conf"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
 RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"; CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 
+# Baris edukasi (sumber/checksum/peringatan lisensi/backup) hanya ditampilkan
+# saat skrip dipanggil MANUAL atau dengan --verbose. Installer otomatis
+# menyalakan MYTUNNEL_QUIET=1 supaya terminal hanya berisi proses install.
+_q() { [ "${MYTUNNEL_QUIET:-0}" = "1" ] && return 0; echo -e "$@"; }
+
+
 die(){ echo -e "${RED}✗ $1${RESET}" | tee -a "$LOG" 2>/dev/null || true; echo -e "${YELLOW}Penyebab: $2${RESET}" >&2; exit 1; }
 
 _get_port(){
@@ -8830,8 +8859,8 @@ install_squid(){
   port=$(_get_port "3128")
   [ -z "$port" ] && { echo -e "${YELLOW}SQUID_PORT kosong, skip${RESET}"; return 0; }
   echo -e "${CYAN}[squid] Setup Squid $port (127.0.0.1 only, bukan open proxy)...${RESET}" | tee -a "$LOG" 2>/dev/null || true
-  echo -e "${YELLOW}Sumber: apt (official Ubuntu/Debian) - squid (https)${RESET}"
-  echo -e "${YELLOW}Checksum: apt verify (Release.gpg) - tidak perlu manual${RESET}"
+  _q "${YELLOW}Sumber: apt (official Ubuntu/Debian) - squid (https)${RESET}"
+  _q "${YELLOW}Checksum: apt verify (Release.gpg) - tidak perlu manual${RESET}"
 
   if [ -n "$BASE" ]; then
     echo -e "${YELLOW}[TEST MODE] Simulasi install squid${RESET}"
@@ -8863,7 +8892,7 @@ STUB
   if [ -f "$conf" ]; then
     bak="${conf}.bak-$(date +%Y%m%d-%H%M%S 2>/dev/null)"
     cp -a "$conf" "$bak" 2>/dev/null || true
-    echo -e "${YELLOW}Backup squid.conf: $bak${RESET}"
+    _q "${YELLOW}Backup squid.conf: $bak${RESET}"
   fi
 
   # Secure config: listen 127.0.0.1 only, allow localhost, deny all
@@ -9012,6 +9041,12 @@ PF="${ETC}/config/ports.conf"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/advanced_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
 RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"; CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 
+# Baris edukasi (sumber/checksum/peringatan lisensi/backup) hanya ditampilkan
+# saat skrip dipanggil MANUAL atau dengan --verbose. Installer otomatis
+# menyalakan MYTUNNEL_QUIET=1 supaya terminal hanya berisi proses install.
+_q() { [ "${MYTUNNEL_QUIET:-0}" = "1" ] && return 0; echo -e "$@"; }
+
+
 die(){ echo -e "${RED}✗ $1${RESET}" | tee -a "$LOG" 2>/dev/null || true; echo -e "${YELLOW}Penyebab: $2${RESET}" >&2; exit 1; }
 
 _get_ports(){
@@ -9039,9 +9074,9 @@ install_udpgw(){
   local ports
   ports=$(_get_ports)
   echo -e "${CYAN}[udpgw] Setup badvpn-udpgw on public 0.0.0.0:7300 (HTTP Custom + compatible clients)...${RESET}" | tee -a "$LOG" 2>/dev/null || true
-  echo -e "${YELLOW}Sumber: https://github.com/ambrop72/badvpn (official)${RESET}"
-  echo -e "${YELLOW}UDP gateway: public UDP/7300; sample loopback listeners remain optional.${RESET}"
-  echo -e "${YELLOW}UDPGW_PORT tetap mendukung port lokal tambahan via $PF.${RESET}"
+  _q "${YELLOW}Sumber: https://github.com/ambrop72/badvpn (official)${RESET}"
+  _q "${YELLOW}UDP gateway: public UDP/7300; sample loopback listeners remain optional.${RESET}"
+  _q "${YELLOW}UDPGW_PORT tetap mendukung port lokal tambahan via $PF.${RESET}"
 
   local bin
   bin=$(BIN_DST)
@@ -9083,9 +9118,9 @@ STUB
       fi
       # checksum via git log
       if [ -d "$tmp/badvpn/.git" ]; then
-        echo -e "${CYAN}Checksum (git rev): $(git -C "$tmp/badvpn" rev-parse --short HEAD 2>/dev/null || echo "-")${RESET}"
+        _q "${CYAN}Checksum (git rev): $(git -C "$tmp/badvpn" rev-parse --short HEAD 2>/dev/null || echo "-")${RESET}"
       else
-        echo -e "${CYAN}Checksum (tar sha256): $(sha256sum "$tmp/master.tar.gz" 2>/dev/null | awk '{print $1}' || echo "-")${RESET}"
+        _q "${CYAN}Checksum (tar sha256): $(sha256sum "$tmp/master.tar.gz" 2>/dev/null | awk '{print $1}' || echo "-")${RESET}"
       fi
       mkdir -p "$tmp/badvpn/build" 2>/dev/null || true
       (cd "$tmp/badvpn/build" && cmake .. -DBUILD_NOTHING_BY_DEFAULT=1 -DBUILD_UDPGW=1 2>&1 | tail -n 20 && make -j"$(nproc)" 2>&1 | tail -n 20) || die "Build badvpn gagal" "Cek cmake/make log"
@@ -9257,6 +9292,12 @@ for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/advanced_helpers.s
 RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
 CYAN="${CYAN:-$'\033[0;36m'}"; DIM="${DIM:-$'\033[2m'}"; GREY="${GREY:-$'\033[0;37m'}"; RESET="${RESET:-$'\033[0m'}"
 
+# Baris edukasi (sumber/checksum/peringatan lisensi/backup) hanya ditampilkan
+# saat skrip dipanggil MANUAL atau dengan --verbose. Installer otomatis
+# menyalakan MYTUNNEL_QUIET=1 supaya terminal hanya berisi proses install.
+_q() { [ "${MYTUNNEL_QUIET:-0}" = "1" ] && return 0; echo -e "$@"; }
+
+
 UDP_CUSTOM_URL="${UDP_CUSTOM_URL:-https://github.com/zhets/udp-custom/raw/main/udp-custom-linux-amd64}"
 UDP_CUSTOM_SHA="2a1b5584c7947feb5a02e847e09795751024f63ce7137a353c2b9c2a4282d636"
 UDP_CUSTOM_BIN="${BASE}/usr/local/bin/udp-custom"
@@ -9296,9 +9337,9 @@ _ufw_close(){
 
 _status(){
   echo -e "${CYAN}=== UDP-CUSTOM STATUS ===${RESET}"
-  echo -e "${DIM}Sumber: $UDP_CUSTOM_URL${RESET}"
+  _q "${DIM}Sumber: $UDP_CUSTOM_URL${RESET}"
   echo -e "${DIM}SHA256 pin: $UDP_CUSTOM_SHA${RESET}"
-  echo -e "${YELLOW}PERINGATAN: binary pihak ketiga / closed-source. Jalankan hanya kalau kamu percaya sumbernya.${RESET}"
+  _q "${YELLOW}PERINGATAN: binary pihak ketiga / closed-source. Jalankan hanya kalau kamu percaya sumbernya.${RESET}"
   echo -e "${DIM}Rentang ports.conf: $(_get_ports) | listen internal :$LISTEN_PORT | exclude: $EXCLUDE_PORTS${RESET}"
   if [ -f "$CONF" ]; then echo -e "Config: ${GREEN}$CONF OK${RESET}"; sed 's/^/  /' "$CONF" 2>/dev/null; else echo -e "Config: ${YELLOW}belum ada ($CONF)${RESET}"; fi
   if [ -x "$UDP_CUSTOM_BIN" ]; then
@@ -9319,8 +9360,8 @@ _status(){
 
 _install(){
   echo -e "${CYAN}=== Install UDP-Custom (listen :$LISTEN_PORT, rentang $(_get_ports)) ===${RESET}"
-  echo -e "${YELLOW}PERINGATAN KEAMANAN: binary UDP-Custom closed-source, tanpa lisensi resmi.${RESET}"
-  echo -e "${YELLOW}Integritas dijaga lewat SHA256 yang dipin di script ini.${RESET}"
+  _q "${YELLOW}PERINGATAN KEAMANAN: binary UDP-Custom closed-source, tanpa lisensi resmi.${RESET}"
+  _q "${YELLOW}Integritas dijaga lewat SHA256 yang dipin di script ini.${RESET}"
   echo -e "${DIM}Exclude (tidak dialihkan): $EXCLUDE_PORTS${RESET}"
   if [ -t 0 ] && [ -z "$MYTUNNEL_YES" ]; then
     echo -ne "${YELLOW}Lanjut install UDP-Custom? [y/N]: ${RESET}"; read -r ans; case "$ans" in y|Y|yes|YES) ;; *) echo "Batal"; return 1;; esac
@@ -9468,6 +9509,12 @@ PF="${ETC}/config/ports.conf"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/advanced_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
 RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"; CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 
+# Baris edukasi (sumber/checksum/peringatan lisensi/backup) hanya ditampilkan
+# saat skrip dipanggil MANUAL atau dengan --verbose. Installer otomatis
+# menyalakan MYTUNNEL_QUIET=1 supaya terminal hanya berisi proses install.
+_q() { [ "${MYTUNNEL_QUIET:-0}" = "1" ] && return 0; echo -e "$@"; }
+
+
 die(){ echo -e "${RED}✗ $1${RESET}" | tee -a "$LOG" 2>/dev/null || true; echo -e "${YELLOW}Penyebab: $2${RESET}" >&2; exit 1; }
 
 _get_ports(){
@@ -9489,18 +9536,21 @@ BIN_DST(){
 # Official sources (HTTPS only)
 OHP_URL_AMD64="https://github.com/darkrenz/open-http-puncher/releases/download/0.1/ohpserver-linux32.zip"
 OHP_URL_ALT="https://github.com/Erwingwapo999/Open-http-puncher/releases/download/1.0/ohpserver-linux32.zip"
-# Optional expected sha256 (kosongkan jika upstream tidak publish; tetap tampilkan got hash)
-OHP_SHA256=""
+# sha256 binary `ohpserver` di dalam zip (kedua mirror menghasilkan zip identik:
+# 809338129e9aa43b9267731530869a211627c99fe9cb7155fb31021bfec8f781).
+# Dipin supaya versi yang dijalankan selalu sama; kosongkan hanya bila memang
+# ingin menerima build upstream apa pun (tidak disarankan).
+OHP_SHA256="${OHP_SHA256:-0ffa04128f8f4fa194ea78ac37bd9c87ab014e2e2d4a84c2221b5fac2ce2584e}"
 
 install_ohp(){
   local ssh_port ovpn_port
   read -r ssh_port ovpn_port <<< "$(_get_ports)"
   echo -e "${CYAN}[ohp] Setup OHP: $ssh_port->SSH, $ovpn_port->OpenVPN...${RESET}" | tee -a "$LOG" 2>/dev/null || true
-  echo -e "${YELLOW}Sumber: $OHP_URL_AMD64 (github.com/lfasmpao/open-http-puncher, MIT)${RESET}"
-  echo -e "${YELLOW}Alternatif: $OHP_URL_ALT (github.com/joawardjan/ohp)${RESET}"
-  echo -e "${YELLOW}Download: HTTPS only, checksum sha256 ditampilkan${RESET}"
-  if [ -n "$OHP_SHA256" ]; then echo -e "${YELLOW}Expect sha256: $OHP_SHA256${RESET}"; else echo -e "${YELLOW}Expect sha256: (upstream tidak publish, tampilkan got hash)${RESET}"; fi
-  echo -e "${YELLOW}Peringatan: Jika sumber tertutup/pihak ketiga, hash ditampilkan untuk audit manual${RESET}"
+  _q "${YELLOW}Sumber: $OHP_URL_AMD64 (github.com/lfasmpao/open-http-puncher, MIT)${RESET}"
+  _q "${YELLOW}Alternatif: $OHP_URL_ALT (github.com/joawardjan/ohp)${RESET}"
+  _q "${YELLOW}Download: HTTPS only, checksum sha256 ditampilkan${RESET}"
+  if [ -n "$OHP_SHA256" ]; then _q "${YELLOW}Expect sha256: $OHP_SHA256${RESET}"; else _q "${YELLOW}Expect sha256: (upstream tidak publish, tampilkan got hash)${RESET}"; fi
+  _q "${YELLOW}Peringatan: Jika sumber tertutup/pihak ketiga, hash ditampilkan untuk audit manual${RESET}"
 
   local bin
   bin=$(BIN_DST)
@@ -9522,7 +9572,7 @@ STUB
       echo -e "${GREEN}ohp sudah ada: $bin ($("$bin" 2>&1 | head -1 || echo "bin"))${RESET}"
       sha256sum "$bin" 2>/dev/null | awk '{print "  sha256 existing: " $1}' || true
     else
-      echo -e "${CYAN}Download ohp dari sumber resmi (HTTPS)...${RESET}"
+      _q "${CYAN}Download ohp dari sumber resmi (HTTPS)...${RESET}"
       local tmp
       tmp=$(mktemp)
       local ok=0
@@ -9553,10 +9603,7 @@ STUB
       elif command -v shasum >/dev/null 2>&1; then got=$(shasum -a 256 "$tmp" 2>/dev/null | awk '{print $1}')
       fi
       echo -e "${CYAN}sha256 got: ${got:-unknown}${RESET}"
-      if [ -n "$OHP_SHA256" ] && [ -n "$got" ] && [ "$got" != "$OHP_SHA256" ]; then
-        rm -f "$tmp" 2>/dev/null || true
-        die "checksum mismatch" "exp $OHP_SHA256 got $got"
-      fi
+      # (verifikasi SHA256 dilakukan setelah ekstrak zip: lihat di bawah)
       # upstream hanya merilis ZIP (statik 32-bit, jalan di x86_64) -> ekstrak bila zip
       if head -c 2 "$tmp" 2>/dev/null | grep -q "PK"; then
         command -v unzip >/dev/null 2>&1 || apt-get install -y unzip >/dev/null 2>&1 || true
@@ -9567,6 +9614,15 @@ STUB
         [ -n "$_exe" ] && cp -a "$_exe" "$tmp.bin" 2>/dev/null && mv -f "$tmp.bin" "$tmp"
         rm -rf "$_dz" 2>/dev/null || true
       fi
+      # verifikasi SHA256 binary hasil ekstrak (zip di-repack upstream tanpa
+      # mengubah binary, jadi hash binary-lah yang stabil untuk dipin).
+      local got2; got2=$(sha256sum "$tmp" 2>/dev/null | awk '{print $1}')
+      _q "${CYAN}sha256 binary: ${got2:-unknown}${RESET}"
+      if [ -n "$OHP_SHA256" ] && [ -n "$got2" ] && [ "$got2" != "$OHP_SHA256" ]; then
+        rm -f "$tmp" 2>/dev/null || true
+        die "checksum mismatch" "exp $OHP_SHA256 got $got2 (sumber berubah? audit manual sebelum menerima)"
+      fi
+      _q "${GREEN}sha256 cocok - binary sesuai yang di-pin${RESET}"
       # basic file check (should be ELF)
       if command -v file >/dev/null 2>&1; then file "$tmp" 2>&1 | head -1 || true; fi
       # install
@@ -9735,6 +9791,12 @@ DOMAIN_FILE="${ETC}/config/domain.txt"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/advanced_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
 RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"; CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 
+# Baris edukasi (sumber/checksum/peringatan lisensi/backup) hanya ditampilkan
+# saat skrip dipanggil MANUAL atau dengan --verbose. Installer otomatis
+# menyalakan MYTUNNEL_QUIET=1 supaya terminal hanya berisi proses install.
+_q() { [ "${MYTUNNEL_QUIET:-0}" = "1" ] && return 0; echo -e "$@"; }
+
+
 die(){ echo -e "${RED}✗ $1${RESET}" | tee -a "$LOG" 2>/dev/null || true; echo -e "${YELLOW}Penyebab: $2${RESET}" >&2; return 1; }
 
 _get_domain(){
@@ -9795,7 +9857,7 @@ _gen_certs(){
     local bak
     bak="$ovpn_dir.bak-$(date +%Y%m%d-%H%M%S 2>/dev/null)"
     cp -a "$ovpn_dir" "$bak" 2>/dev/null || true
-    echo -e "${YELLOW}Backup openvpn: $bak${RESET}"
+    _q "${YELLOW}Backup openvpn: $bak${RESET}"
   fi
 
   # check existing ca/server cert - reuse if valid
@@ -10131,11 +10193,11 @@ install_openvpn(){
   ovpn_dir=$(_ovpn_dir)
   www_root=$(_www_root)
   echo -e "${CYAN}[openvpn] Setup OpenVPN TCP $tcp_p / UDP $udp_p / SSL $ssl_p (PAM, no client cert)...${RESET}" | tee -a "$LOG" 2>/dev/null || true
-  echo -e "${YELLOW}Sumber: apt openvpn + easy-rsa (official Ubuntu/Debian, HTTPS apt verify)${RESET}"
-  echo -e "${YELLOW}Auth: PAM plugin login (username/password SSH sama, tanpa client cert per akun)${RESET}"
+  _q "${YELLOW}Sumber: apt openvpn + easy-rsa (official Ubuntu/Debian, HTTPS apt verify)${RESET}"
+  _q "${YELLOW}Auth: PAM plugin login (username/password SSH sama, tanpa client cert per akun)${RESET}"
   echo -e "${YELLOW}CA/server cert: easy-rsa batch (backup before, rollback on fail)${RESET}"
-  echo -e "${YELLOW}Zip: $www_root/myvpn-config.zip (hanya .ovpn + ca.crt, DILARANG private key) via nginx :$cfg_p${RESET}"
-  echo -e "${YELLOW}Note: 80/443 exclusive nginx -> SSL pakai $ssl_p (bukan 443, tunneling prioritas)${RESET}"
+  _q "${YELLOW}Zip: $www_root/myvpn-config.zip (hanya .ovpn + ca.crt, DILARANG private key) via nginx :$cfg_p${RESET}"
+  _q "${YELLOW}Note: 80/443 exclusive nginx -> SSL pakai $ssl_p (bukan 443, tunneling prioritas)${RESET}"
   # Check SlowDNS mutual exclusion for DNS 53
   local slowdns_active=0
   if [ -f "${ETC}/config/slowdns.conf" ] || [ -f "${ETC}/slowdns/server.key" ] || [ -n "$BASE" ] && [ -f "${BASE}/etc/mytunnel/slowdns/server.key" ]; then slowdns_active=1; fi
@@ -20282,7 +20344,7 @@ for _c in "${BASE:+$BASE/}configure-final-443.sh" "/root/configure-final-443.sh"
 done
 if [ -n "$_f443" ]; then
   chmod 755 "$_f443" 2>/dev/null || true
-  if bash "$_f443" > >(tee -a "$LOG" >/dev/null) 2>&1; then
+  if _mt_step bash "$_f443"; then
     echo -e "  ${GREEN}✓ final 443 (nginx stream) aktif${RESET}"
     _log "final-443 ok"
   else
@@ -20310,7 +20372,7 @@ if [ -z "$BASE" ]; then
   # 80 juga harus listen (httpmux)
   if ! ss -tln 2>/dev/null | grep -q ':80 '; then
     echo -e "${YELLOW}! 80 belum listen, jalankan ulang httpmux${RESET}" | tee -a "$LOG" 2>/dev/null || true
-    bash "$ETC/setup/httpmux.sh" install > >(tee -a "$LOG" >/dev/null) 2>&1 || true
+    _mt_step bash "$ETC/setup/httpmux.sh" install || true
     ufw allow 80/tcp >/dev/null 2>&1 || true
     sleep 2
     ss -tln 2>/dev/null | grep -q ':80 ' && { echo -e "${GREEN}✓ 80 aktif${RESET}" | tee -a "$LOG" 2>/dev/null || true; _log "port 80 verified"; }
@@ -20350,13 +20412,13 @@ fi
 # MYTUNNEL_YES=1 melewati prompt y/N di dalam script (wajib saat non-interaktif).
 echo -e "${CYAN}Setup UDPGW (HTTP Custom, TCP 7300)...${RESET}"
 _log "setup udpgw"
-if ! MYTUNNEL_YES=1 bash "$ETC/setup/udpgw.sh" install; then
+if ! _mt_step env MYTUNNEL_YES=1 bash "$ETC/setup/udpgw.sh" install; then
   echo -e "${YELLOW}Setup UDPGW gagal, lanjut (cek $ETC/setup/udpgw.sh dan $LOG)${RESET}" | tee -a "$LOG" 2>/dev/null || true
 fi
 
 echo -e "${CYAN}Setup UDP-Custom (SSH-UDP 1-65535)...${RESET}"
 _log "setup udp-custom"
-if ! MYTUNNEL_YES=1 bash "$ETC/setup/udp-custom.sh" install; then
+if ! _mt_step env MYTUNNEL_YES=1 bash "$ETC/setup/udp-custom.sh" install; then
   echo -e "${YELLOW}Setup UDP-Custom gagal, lanjut (cek $ETC/setup/udp-custom.sh dan $LOG)${RESET}" | tee -a "$LOG" 2>/dev/null || true
 fi
 
@@ -20368,7 +20430,7 @@ _auto_opt(){
   local _name="$1"; shift
   echo -e "${CYAN}Setup ${_name}...${RESET}"
   _log "setup ${_name}"
-  if ! MYTUNNEL_YES=1 bash "$@" install; then
+  if ! _mt_step env MYTUNNEL_YES=1 bash "$@" install; then
     echo -e "${YELLOW}Setup ${_name} gagal, lanjut (cek $LOG)${RESET}" | tee -a "$LOG" 2>/dev/null || true
   fi
 }
@@ -20443,59 +20505,34 @@ echo -e "${GREEN}Crontab mytunnel dipasang: $CRON_FILE${RESET}"
 _log "cron installed"
 
 echo ""
+echo ""
 echo -e "${GREEN}══════════════════════════════════════════════════${RESET}"
-echo -e "${GREEN}  ✓ Install MyTunnel $(cat "$ETC/config/version.txt" 2>/dev/null || cat /etc/mytunnel/config/version.txt 2>/dev/null || echo "v1.8.0") selesai${RESET}"
+echo -e "${GREEN}  ✓ Install MyTunnel $(cat "$ETC/config/version.txt" 2>/dev/null || echo "v1.8.0") selesai${RESET}"
 echo -e "${GREEN}══════════════════════════════════════════════════${RESET}"
 DOMAIN=$(cat "$ETC/config/domain.txt" 2>/dev/null || echo "-")
 BRAND=$(cat "$ETC/config/brand.txt" 2>/dev/null || echo "SUNEK VPN")
-VER=$(cat "$ETC/config/version.txt" 2>/dev/null || cat /etc/mytunnel/config/version.txt 2>/dev/null || echo "v1.8.0")
-echo -e "  ${BOLD}Versi   :${RESET} $VER"
-echo -e "  ${BOLD}Domain  :${RESET} ${CYAN}$DOMAIN${RESET}"
-echo -e "  ${BOLD}Brand   :${RESET} $BRAND"
-echo -e "  ${BOLD}Cert    :${RESET} $ETC/cert/fullchain.crt"
-echo -e "  ${BOLD}Xray    :${RESET} $ETC/../usr/local/etc/xray/config.json (listen 127.0.0.1:10001-10003 ws, 10011-10013 grpc, 10021-10023 hu)"
-echo -e "  ${BOLD}Nginx   :${RESET} ${BASE}/etc/nginx/conf.d/mytunnel.conf (80/8080/2082,2083,8880 http + 443/8443 https)"
-echo -e "  ${BOLD}Port (ports.conf):${RESET}"
-if [ -f "$ETC/config/ports.conf" ]; then cat "$ETC/config/ports.conf" 2>/dev/null | sed 's/^/    /'; else echo "    (ports.conf tidak ada)"; fi
-echo -e "  ${BOLD}Paths   :${RESET}"
-echo -e "    Config  : $ETC/"
-echo -e "    Xray cfg: ${BASE}/usr/local/etc/xray/config.json"
-echo -e "    Nginx   : ${BASE}/etc/nginx/conf.d/mytunnel.conf"
-echo -e "    Cron    : $CRON_FILE"
-echo -e "    Log     : $LOG  + ${BASE}/var/log/xray/*.log  + ${BASE}/var/log/nginx/*.log"
-echo -e "    Backup  : ${BASE}/root/backup/mytunnel-*.tar.gz (chmod 600, keep 7)"
-echo ""
-echo -e "  ${BOLD}Cek service:${RESET}"
-echo -e "    ${YELLOW}systemctl status xray nginx dropbear mytunnel-sshws --no-pager${RESET}"
-echo -e "    ${YELLOW}ss -tlnp | grep -E ':(22|80|443|444|90|1000)'${RESET}"
-echo -e "    ${YELLOW}curl -I https://\$DOMAIN${RESET}"
-echo -e "    ${YELLOW}xray run -test -config ${BASE}/usr/local/etc/xray/config.json${RESET}"
-echo -e "    ${YELLOW}nginx -t; cat /etc/cron.d/mytunnel${RESET}"
-echo -e "    ${YELLOW}mytunnel-doctor${RESET}  # cek konsistensi db vs Xray vs system"
-echo ""
+VER=$(cat "$ETC/config/version.txt" 2>/dev/null || echo "v1.8.0")
+echo -e "  ${BOLD}Versi  :${RESET} $VER"
+echo -e "  ${BOLD}Domain :${RESET} ${CYAN}${DOMAIN:-(-)}${RESET}"
+echo -e "  ${BOLD}Brand  :${RESET} $BRAND"
+echo -e "  ${BOLD}Log    :${RESET} $LOG"
+# Status ringkas: satu baris, hanya service yang ada. Detail lengkap ada di
+# mytunnel-doctor / systemctl (tidak perlu dicetak saat install).
 if command -v systemctl >/dev/null 2>&1 && [ -z "$BASE" ]; then
-  echo -e "${CYAN}Status service:${RESET}"
-  for s in xray nginx dropbear mytunnel-sshws mytunnel-bot squid mytunnel-udpgw mytunnel-ohp-ssh mytunnel-slowdns udp-custom mytunnel-openvpn-tcp; do systemctl is-active "$s" 2>/dev/null | xargs -I{} echo "  $s : {}" || echo "  $s : OFF/unknown"; done
-else
-  echo -e "${CYAN}[TEST MODE] Cek file:${RESET}"
-  ls -lh "$ETC/cert/fullchain.crt" "$ETC/cert/private.key" 2>&1 | sed 's/^/  /'
-  grep -E "listen|proxy_pass.*1000" "${BASE}/etc/nginx/conf.d/mytunnel.conf" 2>/dev/null | head -n 12 | sed 's/^/  /'
-  cat "$CRON_FILE" 2>/dev/null | sed 's/^/  /'
+  _svc_off=""
+  for _s in xray nginx dropbear mytunnel-sshws mytunnel-tlsmux mytunnel-httpmux mytunnel-stunnel mytunnel-udpgw udp-custom squid mytunnel-ohp-ssh mytunnel-openvpn-tcp; do
+    systemctl list-unit-files "$_s.service" >/dev/null 2>&1 || continue
+    systemctl is-active --quiet "$_s" 2>/dev/null || _svc_off="$_svc_off $_s"
+  done
+  if [ -n "$_svc_off" ]; then
+    echo -e "  ${BOLD}Service mati:${RESET}${_svc_off}  ${DIM}(cek: mytunnel-doctor)${RESET}"
+  else
+    echo -e "  ${BOLD}Service:${RESET} ${GREEN}semua aktif ✓${RESET}"
+  fi
+  unset _svc_off _s
 fi
+echo -e "  ${DIM}Kelola: ketik ${RESET}${CYAN}menu${RESET}${DIM} | cek kesehatan: ${RESET}${CYAN}mytunnel-doctor${RESET}"
 echo ""
-_dom_now=$(cat "$ETC/config/domain.txt" 2>/dev/null | head -1)
-echo -e "  ${BOLD}Domain:${RESET} ${_dom_now:-(-)}   ${BOLD}TLS:${RESET} $([ -f "$ETC/cert/fullchain.crt" ] && echo "$ETC/cert/fullchain.crt" || echo "-")"
-echo ""
-echo -e "  ${BOLD}Cara buka menu:${RESET}"
-echo -e "    ${CYAN}menu${RESET}  (atau ${CYAN}/usr/local/bin/menu${RESET}, ${CYAN}mytunnel-doctor${RESET})"
-echo -e "  ${BOLD}Update:${RESET}  ${CYAN}menu -> FEATURES -> Auto Update${RESET}  atau  ${CYAN}bash $ETC/features/autoupdate.sh${RESET}"
-echo -e "  ${BOLD}Uninstall:${RESET} ${CYAN}bash ${BASE}/uninstall.sh${RESET}  (ketik ${BOLD}hapus${RESET})"
-echo -e "  ${BOLD}Copy-paste ke VPS baru (satu baris):${RESET}"
-echo -e "    ${CYAN}bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/Emans27/tunnel-allinone-patch/main/install.sh)\" --domain <domain> --brand \"<Brand>\" --yes${RESET}"
-echo -e "    ${DIM}Interaktif (domain ditanya, brand otomatis SUNEK VPN):${RESET}"
-echo -e "    ${CYAN}curl -fsSL -o install.sh https://raw.githubusercontent.com/Emans27/tunnel-allinone-patch/main/install.sh && chmod +x install.sh && bash install.sh${RESET}"
-echo -e "    ${DIM}Override expiry: MYTUNNEL_EXPIRY=2099-12-31 bash install.sh${RESET}"
-echo -e "    ${DIM}MYTUNNEL_DOMAIN=example.com MYTUNNEL_YES=1 bash install.sh  # non-interaktif${RESET}"
 echo ""
 # Verifikasi otomatis di akhir install (WS/gRPC/SSH/cert/map). Non-fatal: ringkas saja.
 if [ -z "$BASE" ] && [ -f "$ETC/verify.sh" ]; then

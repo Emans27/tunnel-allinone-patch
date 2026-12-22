@@ -1,3 +1,23 @@
+## v2026.12.22c — output install bersih + OHP dipin SHA256
+
+- **Baris edukasi tidak lagi muncul saat install**: Sumber/Checksum/Alternatif/
+  Expect sha256/PERINGATAN lisensi/Backup file/Auth/Zip/Note di
+  `setup/{squid,udpgw,udp-custom,ohp,openvpn,xray,nginx,openssh}.sh` diganti
+  `_q()` — hanya dicetak bila dipanggil manual atau `--verbose`
+  (`MYTUNNEL_QUIET=1` diset installer). Tampilan install kini hanya progres.
+- **Ringkasan akhir dipangkas**: dari ~30 baris (paths, ports.conf dump, daftar
+  perintah cek, cara copy-paste ke VPS baru) jadi 6 baris — versi, domain,
+  brand, log, status service (hanya yang mati), dan cara buka menu.
+- **`configure-final-443.sh`, `udpgw.sh`, `udp-custom.sh`, Squid/OHP/OpenVPN**
+  sekarang dipanggil lewat `_mt_step` sehingga output verbose mereka masuk log,
+  bukan terminal.
+- **OHP sekarang punya checksum terpin**: `OHP_SHA256=0ffa0412…2584e`
+  (sha256 binary `ohpserver`; kedua mirror publik menghasilkan zip identik
+  `809338129e…f781`). Sebelumnya kosong = binary apa pun diterima. Verifikasi
+  dilakukan SETELAH ekstrak zip (hash binary stabil, hash zip tidak).
+- UDP-Custom: pin `2a1b5584c7947feb5a02e847e09795751024f63ce7137a353c2b9c2a4282d636`
+  terverifikasi masih cocok dengan unduhan saat ini.
+
 ## v2026.12.22b — logrotate diperbaiki, http2 nginx baru, snapshot akun
 
 - **logrotate `/var/log/mytunnel.log` tidak pernah berputar**: `/var/log` di
