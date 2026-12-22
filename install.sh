@@ -3680,11 +3680,25 @@ set_brand_name() {
 
 check_services() {
   echo -e "${CYAN}=== CHECK SERVICES ===${RESET}"
-  printf "%-15s : %s\n" "xray" "$(svc_status xray 2>/dev/null)"
-  printf "%-15s : %s\n" "ssh" "$(svc_status ssh 2>/dev/null)"
-  printf "%-15s : %s\n" "dropbear" "$(svc_status dropbear 2>/dev/null)"
-  printf "%-15s : %s\n" "nginx" "$(svc_status nginx 2>/dev/null)"
-  printf "%-15s : %s\n" "haproxy" "$(svc_status haproxy 2>/dev/null)"
+  # haproxy TIDAK dipakai stack ini (nginx yang jadi TLS/WS front). Dulu baris
+  # "haproxy : OFF" selalu muncul dan terbaca seperti kerusakan. Sekarang:
+  # service inti selalu tampil, service opsional hanya bila unitnya terpasang.
+  local s2
+  for s2 in xray nginx dropbear; do
+    printf "%-15s : %s\n" "$s2" "$(svc_status "$s2" 2>/dev/null)"
+  done
+  local st
+  for s2 in mytunnel-sshws mytunnel-tlsmux mytunnel-httpmux mytunnel-stunnel \
+            mytunnel-udpgw mytunnel-ohp-ssh mytunnel-ohp-ovpn \
+            mytunnel-openvpn-tcp mytunnel-openvpn-udp mytunnel-openvpn-ssl \
+            mytunnel-openvpn-dns udp-custom squid; do
+    [ -e "${MYTUNNEL_PREFIX:-}/etc/systemd/system/${s2}.service" ] || continue
+    # is-active mencetak "inactive"/"failed" DAN exit non-zero -> jangan pakai
+    # `|| echo OFF` (hasilnya "inactive\nOFF"). Ambil satu kata saja.
+    st=$(systemctl is-active "$s2" 2>/dev/null | head -1)
+    [ -n "$st" ] || st="OFF"
+    printf "%-15s : %s\n" "${s2#mytunnel-}" "$st"
+  done
   printf "%-15s : %s\n" "vnstat" "$(command -v vnstat >/dev/null 2>&1 && echo "installed" || echo "not installed")"
   echo -e "\n${DIM}Akun per protokol:${RESET}"
   for p in ssh vmess vless trojan; do printf "  %-10s : %s\n" "$p" "$(get_account_count "$p" 2>/dev/null || echo 0)"; done
@@ -10538,8 +10552,17 @@ install_logrotate(){
     printf '%s\n' '17 * * * * root /usr/sbin/logrotate /etc/logrotate.d/mytunnel >/dev/null 2>&1' \
       > /etc/cron.d/mytunnel-logrotate 2>/dev/null || true
     chmod 644 /etc/cron.d/mytunnel-logrotate 2>/dev/null || true
-    # -d = debug (tidak merotate). Hanya error yang ditampilkan; banner debug-nya noise.
-    logrotate -d "$dst" 2>&1 | grep -iE '^error|insecure|duplicate' || true
+    # Blok /var/log/xray memakai `create 644 xray xray`. Di tahap [4/13] user
+    # xray BELUM dibuat (dibuat di [8/13] oleh XTLS installer) -> logrotate
+    # melaporkan "unknown user 'xray'" lalu MELEWATI seluruh file, termasuk
+    # blok mytunnel.log. Jadi validasi hanya bila user xray sudah ada;
+    # installer memanggil ulang skrip ini setelah [8/13].
+    if id xray >/dev/null 2>&1; then
+      # -d = debug (tidak merotate). Hanya error yang ditampilkan.
+      logrotate -d "$dst" 2>&1 | grep -iE '^error|insecure|duplicate' || true
+    else
+      echo -e "  ${DIM}validasi logrotate ditunda: user 'xray' belum ada (dibuat di tahap Xray)${RESET}"
+    fi
   fi
 }
 main(){ install_logrotate; }
@@ -18128,7 +18151,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v2026.12.23"
+_mt_version="v2026.12.23b"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
@@ -20250,6 +20273,12 @@ echo -e "${CYAN}[8/13] Setup Xray...${RESET}"
 _log "[8/13] xray"
 if ! _mt_step bash "$ETC/setup/xray.sh"; then
   _fail "Setup Xray gagal" "Cek $ETC/setup/xray.sh dan $LOG"
+fi
+
+# Validasi logrotate diulang di sini: user 'xray' baru ada setelah tahap ini,
+# jadi "unknown user 'xray'" tidak lagi muncul dan blok mytunnel.log ikut dicek.
+if [ -z "$BASE" ] && [ -f "$ETC/setup/logrotate.sh" ]; then
+  bash "$ETC/setup/logrotate.sh" >/dev/null 2>&1 || true
 fi
 
 echo -e "${CYAN}[9/13] Setup Nginx...${RESET}"

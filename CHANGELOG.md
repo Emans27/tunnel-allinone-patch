@@ -1,3 +1,29 @@
+## v2026.12.23b — logrotate "unknown user 'xray'" + CHECK SERVICES
+
+### `error: /etc/logrotate.d/mytunnel:26 unknown user 'xray'`
+
+Bukan kerusakan. Tahap `[4/13]` memasang logrotate sebelum tahap `[8/13]`
+membuat user sistem `xray` (dibuat oleh installer XTLS/Xray). `logrotate -d`
+dijalankan sebagai validasi di `[4/13]`, sehingga blok
+`/var/log/xray/*.log { create 644 xray xray }` belum bisa di-resolve dan
+logrotate **melewati seluruh file** (termasuk blok `mytunnel.log`).
+
+Perbaikan:
+- Validasi (`logrotate -d`) hanya dijalankan bila `id xray` sudah ada.
+- `setup/logrotate.sh` dipanggil ulang setelah `[8/13]` (Xray), jadi blok xray
+  ikut tervalidasi begitu user-nya ada.
+- Bila belum ada, keluar satu baris info "validasi logrotate ditunda" (bukan error).
+
+### `haproxy : OFF` di menu 9 (CHECK SERVICES)
+
+haproxy memang tidak dipakai stack ini (nginx yang jadi front TLS/WS), jadi
+baris itu selalu OFF dan terbaca seperti kerusakan. Sekarang:
+- service inti (xray, nginx, dropbear) selalu tampil;
+- service opsional hanya tampil bila unit systemd-nya terpasang
+  (sshws, tlsmux, httpmux, stunnel, udpgw, ohp, openvpn-*, udp-custom, squid);
+- `systemctl is-active` yang mencetak "inactive" + exit non-zero tidak lagi
+  menghasilkan dua baris ("inactive" lalu "OFF").
+
 ## v2026.12.23 — palet warna truecolor (hanya tampilan, logika tidak berubah)
 
 Palet ANSI 24-bit baru, didefinisikan di SATU tempat lalu dipakai semua skrip:
