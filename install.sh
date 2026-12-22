@@ -20405,9 +20405,9 @@ if ! _mt_step bash "$ETC/setup/zivpn.sh"; then
   echo -e "${YELLOW}Setup ZiVPN gagal, lanjut (cek $ETC/setup/zivpn.sh dan $LOG)${RESET}" | tee -a "$LOG" 2>/dev/null || true
 fi
 
-# UDP stack LANJUTAN otomatis (keputusan pemilik 2026-11-20: jadikan semua otomatis,
-# tidak lagi opt-in lewat menu). ZiVPN sudah otomatis di atas; UDPGW (HTTP Custom,
-# TCP 7300) & UDP-Custom (SSH-UDP 1-65535, listen :36712) kini ikut otomatis.
+# UDP stack LANJUTAN: ZiVPN (sudah otomatis di atas) + UDPGW (badvpn, BSD,
+# TCP 7300). UDP-Custom dipindah ke opt-in (MYTUNNEL_UDPCUSTOM=1) karena
+# binary-nya closed-source tanpa lisensi; lihat catatan di blok di bawah.
 # Keduanya tahan gagal: bila unduhan/certificate build gagal, install utama tetap jalan.
 # MYTUNNEL_YES=1 melewati prompt y/N di dalam script (wajib saat non-interaktif).
 echo -e "${CYAN}Setup UDPGW (HTTP Custom, TCP 7300)...${RESET}"
@@ -20416,10 +20416,17 @@ if ! _mt_step env MYTUNNEL_YES=1 bash "$ETC/setup/udpgw.sh" install; then
   echo -e "${YELLOW}Setup UDPGW gagal, lanjut (cek $ETC/setup/udpgw.sh dan $LOG)${RESET}" | tee -a "$LOG" 2>/dev/null || true
 fi
 
-echo -e "${CYAN}Setup UDP-Custom (SSH-UDP 1-65535)...${RESET}"
-_log "setup udp-custom"
-if ! _mt_step env MYTUNNEL_YES=1 bash "$ETC/setup/udp-custom.sh" install; then
-  echo -e "${YELLOW}Setup UDP-Custom gagal, lanjut (cek $ETC/setup/udp-custom.sh dan $LOG)${RESET}" | tee -a "$LOG" 2>/dev/null || true
+# UDP-Custom TIDAK auto-install: binary-nya closed-source tanpa lisensi (ePro
+# fork Hysteria v1). Jalur UDP resmi yang terbuka: UDPGW (badvpn, BSD) + ZiVPN.
+# Khusus yang memang butuh: MYTUNNEL_UDPCUSTOM=1 (atau menu -> UDP Custom).
+if [ "${MYTUNNEL_UDPCUSTOM:-0}" = "1" ]; then
+  echo -e "${CYAN}Setup UDP-Custom (SSH-UDP 1-65535)...${RESET}"
+  _log "setup udp-custom (opt-in)"
+  if ! _mt_step env MYTUNNEL_YES=1 bash "$ETC/setup/udp-custom.sh" install; then
+    echo -e "${YELLOW}Setup UDP-Custom gagal, lanjut (cek $ETC/setup/udp-custom.sh dan $LOG)${RESET}" | tee -a "$LOG" 2>/dev/null || true
+  fi
+else
+  _log "udp-custom dilewati (default; opt-in MYTUNNEL_UDPCUSTOM=1)"
 fi
 
 # --- Auto-install komponen opsional (keputusan pemilik: SEMUA aktif otomatis) ---
