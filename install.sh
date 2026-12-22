@@ -300,23 +300,6 @@ else
 fi
 export MYTUNNEL_DOMAIN MYTUNNEL_BRAND
 
-# Snapshot akun sebelum menimpa apa pun. Reinstall/upgrade tidak boleh
-# menghapus akun yang sudah ada tanpa salinan yang bisa dipulihkan
-# (menu -> Restore). Dilewati bila belum ada akun.
-_snapshot_accounts() {
-  [ -n "$BASE" ] && return 0
-  local n=0 f ts dst
-  for f in "$ETC"/db/*.txt; do [ -s "$f" ] && n=$((n+1)); done
-  [ "$n" -gt 0 ] || return 0
-  ts=$(date +%Y%m%d-%H%M%S)
-  dst="/root/mytunnel-backup-$ts"
-  mkdir -p "$dst" 2>/dev/null || return 0
-  tar -czf "$dst/accounts-$ts.tar.gz" -C "$(dirname "$ETC")" mytunnel/db mytunnel/config 2>/dev/null || true
-  cp -a "$ETC/db" "$dst/db" 2>/dev/null || true
-  local total; total=$(cat "$ETC"/db/*.txt 2>/dev/null | grep -c . || true)
-  echo -e "  ${GREEN}Akun lama disalin:${RESET} $dst ($total akun)"
-}
-_snapshot_accounts
 
 # Reinstall/upgrade menimpa config, cert, dan daftar akun. Tanpa salinan, akun
 # lama hilang permanen (menu Restore hanya bisa memulihkan dari arsip). Salinan
