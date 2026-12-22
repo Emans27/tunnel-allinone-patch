@@ -1,3 +1,18 @@
+## v2026.12.23f — cegah "Update" palsu (downgrade) dari cache repo basi
+
+Dirilis tepat setelah v2026.12.23e karena bug ini terlihat di VPS: dashboard
+menampilkan `Update v2026.12.23e -> v2026.12.23d`, yaitu DOWNGRADE. Penyebabnya
+`raw.githubusercontent.com` menyajikan `VERSION` dari cache CDN (~5 menit),
+ditambah pembanding hanya `=`.
+
+- `_ver_ge()`: bandingkan versi secara numerik + suffix huruf, sehingga
+  lokal >= remote (termasuk saat cache repo basi) dianggap `Up to date`.
+- Ambil `VERSION` dengan cache-buster (`?t=<epoch>` + `Cache-Control: no-cache`)
+  saat priming cache di installer maupun saat fetch di login.
+
+Diuji 6 kombinasi pembanding dan 5 skenario render; semuanya 60 kolom,
+`Update` hanya muncul bila remote benar-benar lebih baru.
+
 ## v2026.12.23e — status update di dashboard tidak lagi hardcode
 
 Baris `Up to date` di dashboard login adalah teks tetap: tidak pernah mengecek
