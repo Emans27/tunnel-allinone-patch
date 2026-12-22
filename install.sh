@@ -63,6 +63,10 @@ _fail() {
 # Cloudflare, internet tak terdeteksi (diperiksa saat butuh acme/xray).
 _preflight_fail() { echo -e "${RED}✗ PREFLIGHT GAGAL: $1${RESET}" | tee -a "$LOG" 2>/dev/null || true; [ -n "$2" ] && echo -e "  ${YELLOW}Perbaikan: $2${RESET}"; exit 1; }
 _preflight_warn() { echo -e "${YELLOW}! $1${RESET}"; }
+# Lolos cek = tidak dicetak. Detail hanya dengan --verbose / MYTUNNEL_VERBOSE=1,
+# supaya instalasi normal tidak menampilkan blok 8 baris yang selalu sama.
+PF_VERBOSE="${MYTUNNEL_VERBOSE:-0}"
+_pf_ok() { [ "$PF_VERBOSE" = "1" ] && echo -e "$1"; return 0; }
 
 # Port yang harus bebas sebelum install/reinstall. Jika reinstall milik script
 # ini (nginx/xray/stunnel/dropbear sudah dari mytunnel) → tidak dianggap bentrok.
@@ -79,11 +83,11 @@ _preflight_port_owner_ok() {
 }
 
 preflight() {
-  echo -e "${CYAN}=== Preflight check ===${RESET}"
+  _pf_ok "${CYAN}=== Preflight check ===${RESET}"
 
   # Mode test (MYTUNNEL_PREFIX): lewati cek yang bergantung sistem live.
   if [ -n "$MYTUNNEL_PREFIX" ]; then
-    echo -e "  mode test (MYTUNNEL_PREFIX=$MYTUNNEL_PREFIX): cek sistem dilompati ✓"
+    _pf_ok "  mode test (MYTUNNEL_PREFIX=$MYTUNNEL_PREFIX): cek sistem dilompati ✓"
     return 0
   fi
 
@@ -93,12 +97,12 @@ preflight() {
   . /etc/os-release
   OS="${ID:-}"; VER="${VERSION_ID:-}"
   case "$OS" in
-    ubuntu|debian) echo -e "  OS: ${GREEN}${OS} ${VER}${RESET}" ;;
+    ubuntu|debian) _pf_ok "  OS: ${GREEN}${OS} ${VER}${RESET}" ;;
     *) _preflight_fail "OS '${OS:-?}' tidak didukung" "pakai Ubuntu 18/20/22/24 atau Debian 11/12" ;;
   esac
   case "${OS}-${VER}" in
     ubuntu-22.04|ubuntu-24.04|ubuntu-26.04|debian-12|debian-13)
-      echo -e "  Versi: ${GREEN}${OS} ${VER} didukung ✓${RESET}" ;;
+      _pf_ok "  Versi: ${GREEN}${OS} ${VER} didukung ✓${RESET}" ;;
     *) _preflight_warn "Versi ${OS} ${VER} di luar matrix dukungan (Debian 12/13, Ubuntu 22.04/24.04/26.04)" ;;
   esac
 
@@ -118,14 +122,14 @@ preflight() {
     # INFO (bukan peringatan): di VPS baru nginx memang belum ada, dan installer
     # akan memasangnya di tahap [8/13]. Sengaja tanpa prefix "!" agar tidak
     # terbaca seperti error.
-    echo -e "  nginx: belum terpasang — akan dipasang otomatis (nginx + libnginx-mod-stream) ${GREEN}✓${RESET}"
+    _pf_ok "  nginx: belum terpasang — akan dipasang otomatis (nginx + libnginx-mod-stream) ${GREEN}✓${RESET}"
   elif nginx -V 2>&1 | grep -q -- '--with-stream[^=]'; then
-    echo -e "  nginx stream: ${GREEN}static ✓${RESET}"
+    _pf_ok "  nginx stream: ${GREEN}static ✓${RESET}"
   elif nginx -V 2>&1 | grep -q -- '--with-stream=dynamic' || [ -f /usr/lib/nginx/modules/ngx_stream_module.so ]; then
     local modloaded=0
     if grep -qs 'ngx_stream_module\.so' /etc/nginx/nginx.conf 2>/dev/null || { grep -rqs 'ngx_stream_module\.so' /etc/nginx/modules-enabled/ 2>/dev/null && grep -qsE 'include[[:space:]][^;]*modules-enabled' /etc/nginx/nginx.conf 2>/dev/null; }; then modloaded=1; fi
     if [ "$modloaded" = "1" ]; then
-      echo -e "  nginx stream: ${GREEN}dynamic + load_module ✓${RESET}"
+      _pf_ok "  nginx stream: ${GREEN}dynamic + load_module ✓${RESET}"
     else
       _preflight_warn "modul stream dinamis ada tapi belum di-load_module; installer akan menambahkannya"
     fi
@@ -144,7 +148,7 @@ preflight() {
     owner=$(ss -tlnp 2>/dev/null | awk -v P=":$p" '$4 ~ P"$" {print $6; exit}')
     if [ -n "$owner" ]; then
       if _preflight_port_owner_ok "$p" "$owner"; then
-        echo -e "  port $p: ${GREEN}dipakai mytunnel/nginx (reinstall) ✓${RESET}"
+        _pf_ok "  port $p: ${GREEN}dipakai mytunnel/nginx (reinstall) ✓${RESET}"
       else
         busy="$busy $p"
       fi
@@ -156,7 +160,7 @@ preflight() {
   if [ -n "$busy" ]; then
     _preflight_fail "port terpakai proses lain:${busy}" "hentikan layanan yang memakai port itu (ss -tlnp | grep -E ':(80|443|8443|8444|9443)')"
   fi
-  echo -e "  port 80/443/8443/8444/9443: ${GREEN}bebas ✓${RESET}"
+  _pf_ok "  port 80/443/8443/8444/9443: ${GREEN}bebas ✓${RESET}"
 
   # 5. domain resolve ke IP publik VPS (peringatan, bukan fatal)
   local dom="${MYTUNNEL_DOMAIN:-}"
@@ -175,7 +179,7 @@ preflight() {
     fi
     if [ -n "$vps_ip" ] && [ -n "$pub_ip" ]; then
       if [ "$pub_ip" = "$vps_ip" ]; then
-        echo -e "  domain ${dom}: ${GREEN}resolve ke ${pub_ip} ✓${RESET}"
+        _pf_ok "  domain ${dom}: ${GREEN}resolve ke ${pub_ip} ✓${RESET}"
       else
         _preflight_warn "domain ${dom} -> ${pub_ip}, IP publik VPS ${vps_ip} (cek DNS / matikan proxy Cloudflare bila gRPC gagal)"
       fi
@@ -183,12 +187,14 @@ preflight() {
       _preflight_warn "domain ${dom}: resolusi/IP publik tak terbaca (lanjut; pastikan A record benar)"
     fi
   else
-    _preflight_warn "domain belum diisi (akan ditanya/di-set nanti)"
+    # Domain ditanya tepat setelah preflight (blok PROFIL INSTALASI), jadi
+    # tidak perlu peringatan di sini.
+    _pf_ok "  domain: belum diisi (ditanya setelah ini)"
   fi
 
   # 6. internet + disk
   if ping -c1 -W3 1.1.1.1 >/dev/null 2>&1 || curl -fsI --max-time 5 https://github.com >/dev/null 2>&1; then
-    echo -e "  internet: ${GREEN}OK ✓${RESET}"
+    _pf_ok "  internet: ${GREEN}OK ✓${RESET}"
   else
     _preflight_warn "internet tak terdeteksi (wajib untuk acme/Xray)"
   fi
@@ -198,10 +204,10 @@ preflight() {
   if [ "${disk_mb:-0}" -lt 2048 ] 2>/dev/null; then
     _preflight_fail "disk / hanya ${disk_mb} MB (butuh ≥ 2 GB)"
   fi
-  echo -e "  disk /: ${GREEN}${disk_mb} MB ✓${RESET}"
-  if [ "${ram_mb:-0}" -lt 512 ] 2>/dev/null; then _preflight_warn "RAM ${ram_mb} MB (< 512 MB disarankan)"; else echo -e "  RAM: ${GREEN}${ram_mb} MB ✓${RESET}"; fi
+  _pf_ok "  disk /: ${GREEN}${disk_mb} MB ✓${RESET}"
+  if [ "${ram_mb:-0}" -lt 512 ] 2>/dev/null; then _preflight_warn "RAM ${ram_mb} MB (< 512 MB disarankan)"; else _pf_ok "  RAM: ${GREEN}${ram_mb} MB ✓${RESET}"; fi
 
-  echo -e "${GREEN}Preflight: LULUS${RESET}"
+  _pf_ok "${GREEN}Preflight: LULUS${RESET}"
 }
 
 # BAGIAN D-3: arg parsing
@@ -213,7 +219,8 @@ while [[ $# -gt 0 ]]; do
     --brand=*) MYTUNNEL_BRAND="${1#*=}"; shift;;
     --yes|-y) AUTO_YES=1; MYTUNNEL_YES=1; shift;;
     --no-deps) NO_DEPS=1; shift;;
-    --help|-h) echo "Usage: bash install.sh [--domain example.com] [--brand \"My Brand\"] [--yes] [--no-deps]"; echo " Env: MYTUNNEL_DOMAIN, MYTUNNEL_BRAND, MYTUNNEL_EXPIRY=2099-12-31, MYTUNNEL_YES=1, MYTUNNEL_PREFIX=/tmp/test (test mode)"; echo " Copy-paste (non-interaktif): bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/Emans27/tunnel-allinone-patch/main/install.sh)\" --domain example.com --brand \"My Brand\" --yes"; echo " Interaktif: curl -fsSL -o install.sh https://raw.githubusercontent.com/Emans27/tunnel-allinone-patch/main/install.sh && chmod +x install.sh && bash install.sh"; exit 0;;
+    --verbose|-v) MYTUNNEL_VERBOSE=1; PF_VERBOSE=1; shift;;
+    --help|-h) echo "Usage: bash install.sh [--domain example.com] [--brand \"My Brand\"] [--yes] [--no-deps] [--verbose]"; echo " Env: MYTUNNEL_DOMAIN, MYTUNNEL_BRAND, MYTUNNEL_EXPIRY=2099-12-31, MYTUNNEL_YES=1, MYTUNNEL_VERBOSE=1, MYTUNNEL_PREFIX=/tmp/test (test mode)"; echo " Copy-paste (non-interaktif): bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/Emans27/tunnel-allinone-patch/main/install.sh)\" --domain example.com --brand \"My Brand\" --yes"; echo " Interaktif: curl -fsSL -o install.sh https://raw.githubusercontent.com/Emans27/tunnel-allinone-patch/main/install.sh && chmod +x install.sh && bash install.sh"; exit 0;;
     *) echo -e "${YELLOW}Arg tidak dikenal: $1${RESET}" >&2; shift;;
   esac
 done
@@ -224,9 +231,9 @@ export MYTUNNEL_DOMAIN MYTUNNEL_BRAND MYTUNNEL_YES
 preflight
 # Virtualisasi & arsitektur (peringatan saja)
 if [ -z "$MYTUNNEL_PREFIX" ]; then
-  VIRT=$(systemd-detect-virt 2>/dev/null || echo unknown); [ "$VIRT" = "openvz" ] && { echo -e "${RED}OpenVZ tidak didukung${RESET}"; exit 1; }; echo "  Virtualisasi: $VIRT"
+  VIRT=$(systemd-detect-virt 2>/dev/null || echo unknown); [ "$VIRT" = "openvz" ] && { echo -e "${RED}OpenVZ tidak didukung${RESET}"; exit 1; }; _pf_ok "  Virtualisasi: $VIRT"
   ARCH=$(uname -m 2>/dev/null || echo unknown)
-  case "$ARCH" in x86_64|amd64) echo -e "  Arch: ${GREEN}$ARCH ✓${RESET}";; aarch64|arm64) echo -e "  Arch: ${YELLOW}$ARCH (terbatas, build badvpn mungkin perlu adaptasi)${RESET}";; *) echo -e "  Arch: ${YELLOW}$ARCH (belum diuji)${RESET}";; esac
+  case "$ARCH" in x86_64|amd64) _pf_ok "  Arch: ${GREEN}$ARCH ✓${RESET}";; aarch64|arm64) _pf_ok "  Arch: ${YELLOW}$ARCH (terbatas, build badvpn mungkin perlu adaptasi)${RESET}";; *) _pf_ok "  Arch: ${YELLOW}$ARCH (belum diuji)${RESET}";; esac
 fi
 # ── Profil instalasi (domain & brand ditanya SEKARANG) ─────────────────────
 # Tujuan: cert, nginx, Xray, dan link akun memakai domain yang sama sejak awal,
