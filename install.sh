@@ -21,7 +21,9 @@ MYTUNNEL_BRAND="${MYTUNNEL_BRAND:-}"
 MYTUNNEL_YES="${MYTUNNEL_YES:-0}"
 AUTO_YES=0
 NO_DEPS=0
-_log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG" 2>/dev/null || true; }
+# $1 bisa memuat output perintah; buang NUL agar log tidak pernah jadi "binary"
+# (grep pada log biner hanya mencetak "binary file matches", bukan data).
+_log() { printf '%s\n' "[$(date '+%Y-%m-%d %H:%M:%S')] ${1//$'\000'/}" >> "$LOG" 2>/dev/null || true; }
 # Jalankan skrip setup sambil streaming ke log, tapi kembalikan exit code SKRIP.
 # `bash x.sh | tee` selalu 0 (kode tee), jadi kegagalan tidak pernah terdeteksi.
 # Output detail tiap setup script -> LOG saja (terminal tak banjir).
@@ -32,7 +34,10 @@ _log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG" 2>/dev/null || true;
 # ss/sysctl, allow per-port, [TEST MODE] saat prefix, baris skip/sudah) tidak
 # memenuhi terminal.
 _mt_show() {
-  grep -E '\] Selesai$|\] Setup|Selecting previously|Preparing to unpack|Unpacking |Setting up |Processing triggers|Generating private|Generating .* host|SHA256:|update-initramfs|Configuration OK|syntax is ok|test is successful|Active: active|OK \(rc='
+  # -a (--text): output setup kadang memuat byte non-UTF8 (banner/binary log,
+  # pesan locale). Tanpa -a, grep menulis "binary file matches" ke terminal
+  # alih-alih baris yang mau ditampilkan.
+  grep -aE '\] Selesai$|\] Setup|Selecting previously|Preparing to unpack|Unpacking |Setting up |Processing triggers|Generating private|Generating .* host|SHA256:|update-initramfs|Configuration OK|syntax is ok|test is successful|Active: active|OK \(rc=' 2>/dev/null
 }
 _mt_step() {
   local _tmp
@@ -42,8 +47,10 @@ _mt_step() {
   local _pid=$!
   local _rc=0
   wait "$_pid" || _rc=$?
-  # catat penuh ke LOG
-  cat "$_tmp" >> "$LOG" 2>/dev/null || true
+  # catat penuh ke LOG. Byte NUL/8-bit dibuang: satu byte biner di log membuat
+  # grep berikutnya (cron limitip/quota, _mt_show) menganggap file "binary" dan
+  # hanya mencetak "binary file matches" alih-alih isi baris.
+  tr -d '\000' < "$_tmp" >> "$LOG" 2>/dev/null || true
   # tampilkan hanya baris penting ke terminal; --verbose = tampilkan semua
   if [ "${MYTUNNEL_VERBOSE:-0}" = "1" ]; then cat "$_tmp"; else _mt_show < "$_tmp"; fi
   # bila gagal: tampilkan ekor output agar penyebab tak tersembunyi
@@ -1119,7 +1126,7 @@ _xray_log_count() {
   log="/var/log/xray/access.log"
   [ -n "${MYTUNNEL_PREFIX:-}" ] && [ -f "$MYTUNNEL_PREFIX/var/log/xray/access.log" ] && log="$MYTUNNEL_PREFIX/var/log/xray/access.log"
   [ -f "$log" ] || { echo 0; return; }
-  n=$(tail -n 20000 "$log" 2>/dev/null | grep -Fc "email: $email" 2>/dev/null)
+  n=$(tail -n 20000 "$log" 2>/dev/null | grep -aFc "email: $email" 2>/dev/null)
   case "$n" in ''|*[!0-9]*) n=0 ;; esac
   echo "$n"
 }
@@ -2026,7 +2033,7 @@ ntf_ssh_details() {
   if command -v python3 >/dev/null 2>&1 && [ -r "$py" ]; then
     python3 "$py" --user "$user" --authlog "$al" 2>/dev/null | while IFS=$'\t' read -r pid _u ip; do
       [ -z "$pid" ] || [ -z "$ip" ] || [ "$ip" = "-" ] && continue
-      t=$(tail -c 262144 "$al" 2>/dev/null | grep -F "[$pid]:" | tail -1 | awk '{print $3}')
+      t=$(tail -c 262144 "$al" 2>/dev/null | grep -aF "[$pid]:" | tail -1 | awk '{print $3}')
       printf '%s %s\n' "${t:--}" "$ip"
     done | awk 'NF {last[$2]=$0} END {for (i in last) print last[i]}' | sort | head -8
     return 0
@@ -6967,7 +6974,7 @@ issue_cert() {
   sleep 1
   # pastikan benar-benar bebas sebelum lanjut
   local _still
-  _still=$(ss -tlnp 2>/dev/null | grep ":80 " | head -1)
+  _still=$(ss -tlnp 2>/dev/null | grep -a ":80 " | head -1)
   if [ -n "$_still" ]; then
     echo -e "${YELLOW}Port 80 masih dipakai: ${_still}${RESET}"
     echo -e "${YELLOW}Tutup dulu proses di port 80 lalu ulangi, atau pakai DNS-01${RESET}"
@@ -10559,7 +10566,7 @@ install_logrotate(){
     # installer memanggil ulang skrip ini setelah [8/13].
     if id xray >/dev/null 2>&1; then
       # -d = debug (tidak merotate). Hanya error yang ditampilkan.
-      logrotate -d "$dst" 2>&1 | grep -iE '^error|insecure|duplicate' || true
+      logrotate -d "$dst" 2>&1 | grep -aiE '^error|insecure|duplicate' || true
     else
       echo -e "  ${DIM}validasi logrotate ditunda: user 'xray' belum ada (dibuat di tahap Xray)${RESET}"
     fi
@@ -10981,7 +10988,7 @@ _free_port80(){
   # pastikan benar-benar bebas (listener httpmux sendiri tidak dihitung)
   if ss -ltn 2>/dev/null | grep -q ':80 ' && ! systemctl is-active --quiet mytunnel-httpmux 2>/dev/null; then
     echo -e "${YELLOW}PERINGATAN: masih ada listener di :80 (httpmux bisa gagal bind)${RESET}"
-    ss -ltnp 2>/dev/null | grep ':80 ' | head -3
+    ss -ltnp 2>/dev/null | grep -a ':80 ' | head -3
   fi
 }
 
@@ -11082,7 +11089,7 @@ _free_port80(){
   # pastikan benar-benar bebas (listener httpmux sendiri tidak dihitung)
   if ss -ltn 2>/dev/null | grep -q ':80 ' && ! systemctl is-active --quiet mytunnel-httpmux 2>/dev/null; then
     echo -e "${YELLOW}PERINGATAN: masih ada listener di :80 (httpmux bisa gagal bind)${RESET}"
-    ss -ltnp 2>/dev/null | grep ':80 ' | head -3
+    ss -ltnp 2>/dev/null | grep -a ':80 ' | head -3
   fi
 }
 
@@ -13584,7 +13591,7 @@ run_once() {
       # abaikan aktivitas sebelum waktu unlock terakhir
       [ "$skip_ts" -gt "$win_start" ] && win_start=$(( skip_ts + 1 ))
       # hemat CPU: skip kalau user tak punya aktivitas sama sekali
-      grep -qF "email: ${user}-${proto}@tunnel" <(tail -n "$XRAY_TAIL" "$XRAY_LOG" 2>/dev/null) || continue
+      grep -aqF "email: ${user}-${proto}@tunnel" <(tail -n "$XRAY_TAIL" "$XRAY_LOG" 2>/dev/null) || continue
 
       # 2) IP unik dari nginx log di window itu, path sesuai protokol
       local ips cnt
@@ -18151,7 +18158,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v2026.12.23b"
+_mt_version="v2026.12.23c"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
@@ -20122,7 +20129,7 @@ verify_state() {
   # Ringkas: installer hanya butuh tahu 443 aktif atau tidak. Detail penuh di /var/log/mytunnel.log.
   [ "$DRY_RUN" -eq 1 ] && return 0
   local n listener cnt max
-  n=$(nginx -T 2>/dev/null | grep -cE 'worker_connections|worker_rlimit_nofile')
+  n=$(nginx -T 2>/dev/null | grep -acE 'worker_connections|worker_rlimit_nofile')
   listener=$(ss -tlnp 2>/dev/null | grep -c ':443 ')
   cnt=$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo '?')
   max=$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null || echo '?')

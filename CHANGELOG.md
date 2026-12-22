@@ -1,3 +1,29 @@
+## v2026.12.23c — `grep: (standard input): binary file matches`
+
+Gejala: di tengah instalasi muncul `grep: (standard input): binary file matches`
+alih-alih baris progres.
+
+Penyebab: GNU grep menganggap stream "biner" begitu ada byte NUL. Saat itu grep
+tidak mencetak baris yang cocok, hanya pesan tersebut (ke stderr) + exit 0,
+jadi pesan itu lolos filter dan tampil.
+
+Dua sumber byte NUL, keduanya diperbaiki:
+1. `_mt_show()` membaca output mentah tiap setup script. Output itu bisa memuat
+   NUL (banner/binary log/dump). Ditambah `grep -a`.
+2. `_mt_step()` menyalin output mentah ke `/var/log/mytunnel.log` dan `_log()`
+   menulis argumen apa adanya. Satu NUL membuat LOG menjadi "binary" untuk
+   semua grep berikutnya (cron limitip/quota, doctor) → mereka berhenti
+   menampilkan data. Sekarang `tr -d '\000'` saat menulis log, dan `_log()`
+   membuang NUL dari argumennya.
+
+Ikut diperkuat: grep yang membaca log/stream biner diberi `-a`
+(`xray access.log`, `auth.log` di notify.sh, `nginx -T`, `logrotate -d`,
+`ss`), sehingga tetap menampilkan isi baris.
+
+Verifikasi: stream ber-NUL → tanpa `-a` keluar `binary file matches`,
+dengan `-a` keluar baris aslinya; instalasi test-mode penuh → 0 byte NUL di
+stdout maupun di `/var/log/mytunnel.log`.
+
 ## v2026.12.23b — logrotate "unknown user 'xray'" + CHECK SERVICES
 
 ### `error: /etc/logrotate.d/mytunnel:26 unknown user 'xray'`
