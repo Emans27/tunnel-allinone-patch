@@ -300,6 +300,41 @@ else
 fi
 export MYTUNNEL_DOMAIN MYTUNNEL_BRAND
 
+# Snapshot akun sebelum menimpa apa pun. Reinstall/upgrade tidak boleh
+# menghapus akun yang sudah ada tanpa salinan yang bisa dipulihkan
+# (menu -> Restore). Dilewati bila belum ada akun.
+_snapshot_accounts() {
+  [ -n "$BASE" ] && return 0
+  local n=0 f ts dst
+  for f in "$ETC"/db/*.txt; do [ -s "$f" ] && n=$((n+1)); done
+  [ "$n" -gt 0 ] || return 0
+  ts=$(date +%Y%m%d-%H%M%S)
+  dst="/root/mytunnel-backup-$ts"
+  mkdir -p "$dst" 2>/dev/null || return 0
+  tar -czf "$dst/accounts-$ts.tar.gz" -C "$(dirname "$ETC")" mytunnel/db mytunnel/config 2>/dev/null || true
+  cp -a "$ETC/db" "$dst/db" 2>/dev/null || true
+  local total; total=$(cat "$ETC"/db/*.txt 2>/dev/null | grep -c . || true)
+  echo -e "  ${GREEN}Akun lama disalin:${RESET} $dst ($total akun)"
+}
+_snapshot_accounts
+
+# Reinstall/upgrade menimpa config, cert, dan daftar akun. Tanpa salinan, akun
+# lama hilang permanen (menu Restore hanya bisa memulihkan dari arsip). Salinan
+# dibuat otomatis di /root sebelum tahap [1/13]; dilewati bila belum ada akun.
+_snapshot_before_install() {
+  [ -n "$BASE" ] && return 0
+  local src="/etc/mytunnel" n=0 f dst
+  [ -d "$src/db" ] || return 0
+  for f in "$src"/db/*.txt; do [ -s "$f" ] && n=$((n + 1)); done
+  [ "$n" -gt 0 ] || return 0
+  dst="/root/mytunnel-backup-$(date +%Y%m%d-%H%M%S)"
+  mkdir -p "$dst" 2>/dev/null || return 0
+  tar -czf "$dst/accounts.tar.gz" -C "$(dirname "$src")" mytunnel/db mytunnel/config 2>/dev/null || true
+  [ -s "$dst/accounts.tar.gz" ] || { rm -rf "$dst"; return 0; }
+  echo -e "  ${GREEN}Akun lama disalin:${RESET} $dst/accounts.tar.gz"
+  echo -e "  ${DIM}Pulihkan: menu -> Restore, atau: tar -xzf $dst/accounts.tar.gz -C /${RESET}"
+}
+_snapshot_before_install
 # apt di VPS baru bisa menggantung BERJAM-JAM: unattended-upgrades boot-time
 # memegang /var/lib/dpkg/lock-frontend (ratusan paket) dan apt menunggu tanpa batas.
 # Tanpa ini, installer diam di "Installing Xray..." / "install unzip" seolah hang.
@@ -6730,6 +6765,7 @@ get_domain() {
   if [ -f "$DOMAIN_FILE" ]; then head -1 "$DOMAIN_FILE" 2>/dev/null | tr -d ' \n' | tr '[:upper:]' '[:lower:]'; else echo ""; fi
 }
 
+
 # _log tidak di-export dari installer; fallback agar set -e tidak mematikan
 # script saat _log dipanggil (path fallback ACME juga memakai _log).
 command -v _log >/dev/null 2>&1 || _log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG" 2>/dev/null || true; }
@@ -7526,6 +7562,36 @@ get_domain() {
   if [ -f "$DOMAIN_FILE" ]; then head -1 "$DOMAIN_FILE" 2>/dev/null | tr -d ' \n' | tr '[:upper:]' '[:lower:]'; else echo ""; fi
 }
 
+# nginx >= 1.25.1: `listen ... ssl http2` DIDEPREKASI (warning tiap reload).
+# Bentuk baru: `listen ... ssl;` lalu `http2 on;` di dalam server.
+# Deteksi sekali, hasil: H2_STYLE=on|inline
+H2_STYLE="inline"
+_h2_style() {
+  local v maj min
+  v=$(nginx -v 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+  [ -n "$v" ] || { echo inline; return; }
+  maj=${v%%.*}; v=${v#*.}; min=${v%%.*}
+  if [ "${maj:-0}" -gt 1 ] || { [ "${maj:-0}" -eq 1 ] && [ "${min:-0}" -ge 25 ]; }; then
+    echo on
+  else
+    echo inline
+  fi
+}
+H2_STYLE=$(_h2_style)
+# baris tambahan setelah daftar listen (kosong bila nginx lama)
+_h2_line() { [ "$H2_STYLE" = "on" ] && printf '  http2 on;\n'; return 0; }
+# daftar listen TLS untuk satu port, sesuai gaya http2 nginx yang terpasang.
+# nginx lama: `listen ... ssl http2` (inline). nginx >= 1.25.1: `listen ... ssl`
+# saja, dan `http2 on;` ditambahkan lewat _h2_line.
+_https_listen() {
+  local p="$1"
+  if [ "$H2_STYLE" = "on" ]; then
+    printf '  listen %s ssl;\n  listen [::]:%s ssl;\n' "$p" "$p"
+  else
+    printf '  listen %s ssl http2;\n  listen [::]:%s ssl http2;\n' "$p" "$p"
+  fi
+}
+
 # pastikan modul stream tersedia + dimuat (blok `stream {}` butuh ini di 443)
 ensure_nginx_stream() {
   # Debian/Ubuntu pakai --with-stream=dynamic: modul .so ada tapi tetap WAJIB
@@ -7672,8 +7738,7 @@ write_config() {
     case "$_p" in ''|*[!0-9]*) continue;; esac
     if [ -z "${_seen_https[$_p]:-}" ]; then
       _seen_https[$_p]=1
-      https_listens="${https_listens}  listen $_p ssl http2;
-  listen [::]:$_p ssl http2;
+      https_listens="${https_listens}$(_https_listen "$_p")
 "
     fi
   done
@@ -7681,15 +7746,13 @@ write_config() {
   [ -n "$http_listens" ] || http_listens="  listen 8080 default_server;
   listen [::]:8080 default_server;
 "
-  [ -n "$https_listens" ] || https_listens="  listen 443 ssl http2;
-  listen [::]:443 ssl http2;
+  [ -n "$https_listens" ] || https_listens="$(_https_listen 443)
 "
   # jika stunnel aktif di 443, jangan listen 443 di nginx (avoid bind conflict)
   if [ -z "$BASE" ] && ss -tlnp 2>/dev/null | grep -q ":443 "; then
     if systemctl is-active --quiet stunnel4 2>/dev/null || ss -tlnp 2>/dev/null | grep -q "stunnel"; then
       https_listens=$(echo "$https_listens" | grep -v "  listen 443" | grep -v "  listen \[::\]:443" || true)
-      [ -z "$https_listens" ] && https_listens="  listen 8443 ssl http2;
-  listen [::]:8443 ssl http2;
+      [ -z "$https_listens" ] && https_listens="$(_https_listen 8443)
 "
       echo -e "${YELLOW}Stunnel terdeteksi di 443, nginx skip listen 443 -> $(echo "$https_listens" | tr -d '\n' | cut -c1-80)${RESET}" | head -n 5
     fi
@@ -8017,7 +8080,7 @@ $http_listens
 
 # HTTPS (443,8443) - TLS + WS + HTTPUpgrade + gRPC (http2 wajib, ports dari ports.conf)
 server {
-$https_listens
+$https_listens$(_h2_line)
   server_name $domain vplay.iflix.com *.iflix.com _;
 
   ssl_certificate $CERT_CRT;
@@ -10408,7 +10471,8 @@ install_logrotate(){
     printf '%s\n' '17 * * * * root /usr/sbin/logrotate /etc/logrotate.d/mytunnel >/dev/null 2>&1' \
       > /etc/cron.d/mytunnel-logrotate 2>/dev/null || true
     chmod 644 /etc/cron.d/mytunnel-logrotate 2>/dev/null || true
-    logrotate -d "$dst" 2>&1 | head -n 20 || true
+    # -d = debug (tidak merotate). Hanya error yang ditampilkan; banner debug-nya noise.
+    logrotate -d "$dst" 2>&1 | grep -iE '^error|insecure|duplicate' || true
   fi
 }
 main(){ install_logrotate; }
@@ -10419,6 +10483,10 @@ chmod 755 "$ETC/setup/logrotate.sh"
 cat > "$ETC/logrotate.d/mytunnel" << '__EMBED_EOF__'
 # mytunnel logrotate - managed by mytunnel
 /var/log/mytunnel.log {
+    # /var/log pada Ubuntu/Debian = root:syslog 775 (group-writable), sehingga
+    # logrotate MENOLAK file ini ("parent directory has insecure permissions")
+    # dan log tumbuh tanpa batas. `su` memberi tahu user/group yang dipakai.
+    su root root
     daily
     rotate 7
     compress
@@ -19313,10 +19381,13 @@ if grep -qE 'listen[[:space:]]+127\.0\.0\.1:9443[[:space:]]+ssl([^;]*)' "$SITE_C
 else
   f "listener 9443 tidak ada di $SITE_CONF" "bash /root/configure-final-443.sh"
 fi
-if grep -qE 'listen[[:space:]]+127\.0\.0\.1:8444[[:space:]]+ssl[^;]*http2' "$SITE_CONF" 2>/dev/null; then
-  p "8444 ssl http2"
+# 8444 harus TLS+http2. nginx >= 1.25.1 memakai `listen ... ssl;` + `http2 on;`
+# di dalam blok, yang lama memakai `listen ... ssl http2;`. Terima keduanya.
+if awk '/listen[^;]*:8444[^;]*ssl/{found=1} found && /http2[[:space:]]+on;/{h2=1} found && /^}/{if(found)exit} END{exit !(found&&h2)}' "$SITE_CONF" 2>/dev/null \
+   || grep -qE 'listen[[:space:]]+127\.0\.0\.1:8444[[:space:]]+ssl[^;]*http2' "$SITE_CONF" 2>/dev/null; then
+  p "8444 TLS http2"
 else
-  f "8444 tidak 'ssl http2' di $SITE_CONF" "bash /root/configure-final-443.sh  # tambah server 8444"
+  f "8444 bukan TLS http2 di $SITE_CONF" "bash /root/configure-final-443.sh  # tambah server 8444"
 fi
 
 # 5. listener 8444 & 9443 hidup
@@ -19494,6 +19565,17 @@ NGINX_HTTP_TLS_PORT="9443"      # nginx TLS server (WS/http1.1) — JANGAN pakai
 NGINX_GRPC_H2_PORT="8443"       # nginx TLS server dgn http2 (legacy, tetap ada)
 NGINX_GRPC_8444_PORT="8444"     # nginx TLS server gRPC-only (h2) — target ALPN h2/h2,http/1.1
 STUNNEL_LEGACY_PORT="4443"
+# nginx >= 1.25.1: `listen ... ssl http2` deprecated -> `listen ... ssl;` + `http2 on;`
+_nginx_h2_style() {
+  local v maj min
+  v=$(nginx -v 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+  [ -n "$v" ] || { echo inline; return; }
+  maj=${v%%.*}; v=${v#*.}; min=${v%%.*}
+  if [ "${maj:-0}" -gt 1 ] || { [ "${maj:-0}" -eq 1 ] && [ "${min:-0}" -ge 25 ]; }; then echo on; else echo inline; fi
+}
+H2_STYLE="$(_nginx_h2_style)"
+# $1=addr -> blok listen (+ http2 on bila perlu)
+_h2_listen() { if [ "$H2_STYLE" = "on" ]; then printf '  listen %s ssl;\n  http2 on;\n' "$1"; else printf '  listen %s ssl http2;\n' "$1"; fi; }
 
 # Direktif SSL untuk listener 8444 — DISAMAKAN PERSIS dengan blok 8443 live.
 CERT_CRT="/etc/mytunnel/cert/fullchain.crt"
@@ -19719,16 +19801,52 @@ apply_grpc_h2_route() {
   return 0
 }
 
+# nginx >= 1.25.1 menolak/memperingatkan `listen ... ssl http2`. Config lama
+# (dibuat versi installer sebelumnya) masih memakainya. Normalisasi: `listen` ->
+# `ssl;` + satu `http2 on;` per server block. Blok 9443 tidak punya `http2` jadi
+# tidak tersentuh, dan file yang sudah bersih tidak berubah.
+normalize_http2() {
+  [ "$H2_STYLE" = "on" ] || { ok "http2 gaya lama (nginx < 1.25.1) - tidak perlu normalisasi"; return 1; }
+  grep -qE 'listen[^;]*ssl[[:space:]]+http2' "$SITE_CONF" 2>/dev/null || { ok "tidak ada 'listen ... ssl http2' (skip)"; return 1; }
+  plan_change "$SITE_CONF: 'listen ... ssl http2' -> 'listen ... ssl;' + 'http2 on;'"
+  [ "$DRY_RUN" -eq 1 ] && return 0
+  backup_file "$SITE_CONF"
+  local tmp; tmp=$(mktemp)
+  awk '
+    {
+      line = $0
+      if (line ~ /^[[:space:]]*listen[^;]*ssl[[:space:]]+http2[[:space:]]*;/) {
+        sub(/[[:space:]]+http2[[:space:]]*;/, ";", line)
+        print line
+        h2_block = 1          # blok ini butuh http2 on;
+        after_listen = 1      # tunggu listen berikutnya selesai
+        next
+      }
+      if (after_listen && line ~ /^[[:space:]]*listen[[:space:]]/) { print line; next }
+      if (after_listen) {
+        if (h2_block) { print "  http2 on;"; h2_block = 0 }
+        after_listen = 0
+      }
+      print line
+    }
+    END { if (after_listen && h2_block) print "  http2 on;" }
+  ' "$SITE_CONF" > "$tmp" || { rm -f "$tmp"; warn "awk gagal - file tidak diubah"; return 1; }
+  grep -q 'http2 on;' "$tmp" || { rm -f "$tmp"; warn "hasil tanpa 'http2 on;' - file tidak diubah"; return 1; }
+  mv -f "$tmp" "$SITE_CONF" || { rm -f "$tmp"; warn "mv gagal - file tidak diubah"; return 1; }
+  CHANGED=1
+  return 0
+}
+
 # Pasang listener gRPC-only 8444 di SITE_CONF (mytunnel.conf).
 # WAJIB: tanpa location WS. Hanya grpc_pass ke 10011/10012/10013 + 404 di /.
-# Idempotent: bila blok "listen 127.0.0.1:8444 ssl http2" sudah ada, skip.
+# Idempotent: bila blok "listen 127.0.0.1:8444 ssl" sudah ada, skip.
 apply_grpc_8444_listener() {
   local p="${NGINX_GRPC_8444_PORT}"
   if grep -qE "listen[[:space:]]+127\.0\.0\.1:${p}[[:space:]]+ssl" "$SITE_CONF" 2>/dev/null; then
     ok "listener gRPC-only ${p} sudah ada di $SITE_CONF (skip)"
     return 1
   fi
-  plan_change "$SITE_CONF: tambah server gRPC-only 127.0.0.1:${p} (ssl http2, tanpa location WS)"
+  plan_change "$SITE_CONF: tambah server gRPC-only 127.0.0.1:${p} (http2, tanpa location WS)"
   [ "$DRY_RUN" -eq 1 ] && return 0
   # Ambil server_name dari blok 8443 yang sudah ada (fallback: "_").
   local srv_names
@@ -19741,7 +19859,7 @@ apply_grpc_8444_listener() {
 
 # gRPC-only: HTTP/2 murni, TANPA location WS. Target ALPN h2 / h2,http/1.1 dari :443.
 server {
-  listen 127.0.0.1:${NGINX_GRPC_8444_PORT} ssl http2;
+$(_h2_listen "127.0.0.1:${NGINX_GRPC_8444_PORT}")
 
   server_name ${srv_names};
 
@@ -20055,6 +20173,7 @@ say "${CYAN}=== rencana perubahan ===${RESET}"
 apply_nginx_stream || true
 apply_grpc_8444_listener || true
 apply_grpc_h2_route || true
+normalize_http2 || true
 apply_worker_limits || true
 apply_http_tls_listen || true
 apply_stunnel_port || true
@@ -20390,7 +20509,7 @@ echo -e "  ${BOLD}Update:${RESET}  ${CYAN}menu -> FEATURES -> Auto Update${RESET
 echo -e "  ${BOLD}Uninstall:${RESET} ${CYAN}bash ${BASE}/uninstall.sh${RESET}  (ketik ${BOLD}hapus${RESET})"
 echo -e "  ${BOLD}Copy-paste ke VPS baru (satu baris):${RESET}"
 echo -e "    ${CYAN}bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/Emans27/tunnel-allinone-patch/main/install.sh)\" --domain <domain> --brand \"<Brand>\" --yes${RESET}"
-echo -e "    ${DIM}Interaktif (tanya domain/brand sendiri):${RESET}"
+echo -e "    ${DIM}Interaktif (domain ditanya, brand otomatis SUNEK VPN):${RESET}"
 echo -e "    ${CYAN}curl -fsSL -o install.sh https://raw.githubusercontent.com/Emans27/tunnel-allinone-patch/main/install.sh && chmod +x install.sh && bash install.sh${RESET}"
 echo -e "    ${DIM}Override expiry: MYTUNNEL_EXPIRY=2099-12-31 bash install.sh${RESET}"
 echo -e "    ${DIM}MYTUNNEL_DOMAIN=example.com MYTUNNEL_YES=1 bash install.sh  # non-interaktif${RESET}"

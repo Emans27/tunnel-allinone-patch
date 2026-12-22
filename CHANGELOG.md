@@ -1,3 +1,20 @@
+## v2026.12.22b — logrotate diperbaiki, http2 nginx baru, snapshot akun
+
+- **logrotate `/var/log/mytunnel.log` tidak pernah berputar**: `/var/log` di
+  Ubuntu/Debian = `root:syslog 775`, logrotate menolak ("parent directory has
+  insecure permissions") dan hanya mencetak pesan itu. Ditambahkan `su root root`
+  pada blok tersebut. Pesan debug `logrotate -d` juga difilter (hanya error).
+- **nginx >= 1.25.1** (repo nginx.org yang dipasang installer sendiri):
+  `listen ... ssl http2` deprecated -> warning tiap start. Sekarang versi
+  dideteksi (`_h2_style`) dan bentuk yang benar dipakai: `listen ... ssl;` +
+  `http2 on;`. Config lama dinormalisasi otomatis oleh `normalize_http2()`
+  (idempoten, backup dulu, `nginx -t` + rollback bila gagal). `configure-final-443.sh`
+  dan `verify.sh` menerima kedua bentuk.
+- **Snapshot akun sebelum reinstall/upgrade**: bila `/etc/mytunnel/db/*.txt`
+  berisi akun, dibuat `/root/mytunnel-backup-<ts>/accounts.tar.gz` (db + config)
+  sebelum tahap `[1/13]`, jadi reinstall tidak menghapus akun tanpa salinan.
+- Teks akhir instalasi: brand tidak lagi disebut "ditanya".
+
 ## v2026.12.22 — preflight senyap + brand otomatis tanpa prompt
 
 - `preflight()` tidak lagi mencetak 8 baris yang selalu lolos tiap instalasi.
