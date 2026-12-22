@@ -17954,6 +17954,29 @@ command -v get_expiry >/dev/null 2>&1 || get_expiry(){ [ -f "$ETC_BASE/config/ex
 command -v svc_status >/dev/null 2>&1 || svc_status(){ systemctl is-active --quiet "$1" 2>/dev/null && echo "ON" || echo "OFF"; }
 command -v draw_box >/dev/null 2>&1 || draw_box(){ local t="$1" w="${2:-60}"; echo "== $t =="; }
 
+# Versi terbaru di repo (cache 1 jam di config/.version_remote).
+# Login TIDAK boleh menunggu jaringan: kalau cache masih segar, pakai cache;
+# kalau tidak, coba curl dengan timeout pendek (3s). Gagal -> string kosong.
+_remote_version() {
+  local cache="$ETC_BASE/config/.version_remote" ttl=3600 repo rv age
+  if [ -f "$cache" ]; then
+    age=$(( $(date +%s) - $(stat -c %Y "$cache" 2>/dev/null || echo 0) ))
+    if [ "$age" -ge 0 ] && [ "$age" -lt "$ttl" ]; then
+      head -1 "$cache" 2>/dev/null | tr -d ' \r\n'; return 0
+    fi
+  fi
+  command -v curl >/dev/null 2>&1 || { head -1 "$cache" 2>/dev/null | tr -d ' \r\n'; return 0; }
+  repo=$(head -1 "$ETC_BASE/config/repo.txt" 2>/dev/null | tr -d ' \r\n')
+  [ -z "$repo" ] && repo="https://raw.githubusercontent.com/Emans27/tunnel-allinone-patch/main"
+  rv=$(curl -fsSL --connect-timeout 2 --max-time 2 "$repo/VERSION" 2>/dev/null | head -1 | tr -d ' \r\n')
+  if [ -n "$rv" ]; then
+    mkdir -p "$ETC_BASE/config" 2>/dev/null || true
+    printf '%s\n' "$rv" > "$cache" 2>/dev/null || true
+    printf '%s' "$rv"; return 0
+  fi
+  head -1 "$cache" 2>/dev/null | tr -d ' \r\n'
+}
+
 # traffic helpers (fallback)
 get_traffic_month_fallback(){ command -v vnstat >/dev/null 2>&1 && vnstat --oneline 2>/dev/null | awk -F';' '{print $11}' || echo "-"; }
 get_traffic_day_fallback(){ command -v vnstat >/dev/null 2>&1 || { echo "-"; return; }
@@ -18088,10 +18111,23 @@ render_login_dashboard(){
   _box_row "Expiry In"   "$expiry"
   _box_bottom
 
-  # 7) hint + update, juga di dalam kotak
+  # 7) hint + status update
+  # Dulu baris ini HARDCODE "Up to date" -- tidak pernah mengecek apa pun, jadi
+  # VPS yang ketinggalan versi tetap terlihat terbaru. Sekarang dicek ke
+  # repo.txt/VERSION dengan cache 1 jam (login tidak diperlambat) dan hasil
+  # jujur: "Up to date" / "Update vX -> vY" / "update: offline".
   _box_top
   center_in_box "ketik: menu" "$DIM"
-  center_in_box "Up to date" "$GREEN"
+  local _lver _rver
+  _lver=$(head -1 "$ETC_BASE/config/version.txt" 2>/dev/null | tr -d ' \r\n')
+  _rver=$(_remote_version 2>/dev/null)
+  if [ -z "$_rver" ]; then
+    center_in_box "update: tidak terdeteksi" "$DIM"
+  elif [ -n "$_lver" ] && [ "$_lver" = "$_rver" ]; then
+    center_in_box "Up to date ($_lver)" "$VALUE"
+  else
+    center_in_box "Update ${_lver:-?} -> $_rver  (menu 6)" "$RED"
+  fi
   _box_bottom
 }
 
@@ -18159,7 +18195,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v2026.12.23d"
+_mt_version="v2026.12.23e"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
@@ -18174,6 +18210,15 @@ fi
 [ -z "$_mt_version" ] && _mt_version="unknown"
 printf '%s\n' "$_mt_version" > "$ETC/config/version.txt"
 chmod 644 "$ETC/config/version.txt"
+# Prime cache versi remote: dashboard login menampilkan status update tanpa
+# menunggu jaringan pada login pertama (lihat _remote_version di login.sh).
+if [ -z "$BASE" ]; then
+  _rv=$(curl -fsSL --connect-timeout 3 --max-time 5 \
+        "https://raw.githubusercontent.com/Emans27/tunnel-allinone-patch/main/VERSION" \
+        2>/dev/null | head -1 | tr -d ' \r\n')
+  [ -n "$_rv" ] && printf '%s\n' "$_rv" > "$ETC/config/.version_remote" 2>/dev/null || true
+  chmod 644 "$ETC/config/.version_remote" 2>/dev/null || true
+fi
 cat > "$ETC/config/repo.txt" << '__EMBED_EOF__'
 https://raw.githubusercontent.com/Emans27/tunnel-allinone-patch/main
 __EMBED_EOF__

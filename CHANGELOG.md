@@ -1,3 +1,23 @@
+## v2026.12.23e — status update di dashboard tidak lagi hardcode
+
+Baris `Up to date` di dashboard login adalah teks tetap: tidak pernah mengecek
+apa pun, jadi VPS yang ketinggalan versi tetap tampil "terbaru".
+
+Sekarang `_remote_version()` mengambil `VERSION` dari `config/repo.txt` dengan
+cache 1 jam di `config/.version_remote`, dan hasilnya jujur:
+
+- versi sama          -> `Up to date (v2026.12.23e)`  (warna VALUE)
+- versi beda           -> `Update vX -> vY  (menu 6)`  (warna RED)
+- tak bisa dihubungi   -> `update: tidak terdeteksi`   (DIM)
+
+Login tidak diperlambat: cache segar dipakai tanpa jaringan; bila harus
+mengambil, `--connect-timeout 2 --max-time 2`. Cache juga di-prime saat
+instalasi sehingga login pertama langsung punya data.
+
+Verifikasi: 4 skenario diuji (cache sama / repo lebih baru / offline dengan
+cache basi / offline tanpa cache), semuanya 60 kolom dan tidak ada teks
+hardcode tersisa.
+
 ## v2026.12.23d — label status "WEB" diganti "NGINX"
 
 Baris status di dashboard login dan menu utama: `XRAY ON  SSH ON  WEB ON` ->
