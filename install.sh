@@ -6,9 +6,11 @@
 # Non-interaktif: MYTUNNEL_DOMAIN=example.com MYTUNNEL_BRAND="My Brand" MYTUNNEL_YES=1 bash install.sh
 #                 bash install.sh --domain example.com --brand "My Brand" --yes
 set -e
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
-CYAN='\033[0;36m'; BLUE='\033[0;34m'; RESET='\033[0m'
-BOLD='\033[1m'; DIM='\033[2m'
+# Palet installer (sama dengan lib/colors.sh): truecolor, satu sumber.
+BORDER=$'\033[38;2;64;196;255m'; BRAND=$'\033[38;2;255;128;171m'
+LABEL=$'\033[38;2;0;229;255m'; VALUE=$'\033[38;2;178;255;89m'
+RED=$'\033[38;2;255;82;82m'; RESET=$'\033[0m'; BOLD=$'\033[1m'; DIM=$'\033[2m'
+BLUE="$BORDER"; CYAN="$LABEL"; GREEN="$VALUE"; YELLOW="$RED"; WHITE="$VALUE"; GREY="$LABEL"; MAGENTA="$BRAND"
 BASE="${MYTUNNEL_PREFIX:-}"
 ETC="${BASE}/etc/mytunnel"
 LOG="${BASE}/var/log/mytunnel.log"
@@ -426,18 +428,33 @@ for f in ssh vmess vless trojan; do [ -f "$ETC/db/.${f}.lock" ] || touch "$ETC/d
 cat > "$ETC/lib/colors.sh" << '__EMBED_EOF__'
 #!/bin/bash
 # shellcheck disable=SC2034
-# mytunnel lib/colors.sh - ANSI colors (60 col)
+# mytunnel lib/colors.sh - SATU sumber palet warna (ANSI truecolor 24-bit).
 # WAJIB pakai $'...' (bash ANSI-C quoting). Dengan '\033' biasa, isinya backslash
-# LITERAL sehingga warna tidak pernah aktif DAN teks "\033[0;34m" ikut tercetak,
+# LITERAL sehingga warna tidak pernah aktif DAN teks "\033[...m" ikut tercetak,
 # merusak lebar kotak menu (60 char jadi 70-105).
-RED=$'\033[0;31m'
-GREEN=$'\033[0;32m'
-YELLOW=$'\033[1;33m'
-BLUE=$'\033[0;34m'
-CYAN=$'\033[0;36m'
-MAGENTA=$'\033[0;35m'
-WHITE=$'\033[1;37m'
-GREY=$'\033[0;37m'
+#
+# Palet (hex -> R;G;B):
+#   BORDER #40C4FF  64;196;255  garis kotak
+#   BRAND  #FF80AB 255;128;171  judul brand SUNEK VPN
+#   LABEL  #00E5FF   0;229;255  label field & nama menu
+#   VALUE  #B2FF59 178;255;89   nilai/data, status ON, prompt
+#   RED    #FF5252 255;82;82    nomor menu, status OFF, error, EXIT
+#
+# Nama lama (BLUE/CYAN/GREEN/YELLOW/...) hanya ALIAS supaya skrip yang sudah ada
+# tidak perlu diubah logikanya; makna warnanya mengikuti palet di atas.
+BORDER=$'\033[38;2;64;196;255m'
+BRAND=$'\033[38;2;255;128;171m'
+LABEL=$'\033[38;2;0;229;255m'
+VALUE=$'\033[38;2;178;255;89m'
+RED=$'\033[38;2;255;82;82m'
+# alias lama
+BLUE="$BORDER"
+CYAN="$LABEL"
+GREEN="$VALUE"
+WHITE="$VALUE"
+GREY="$LABEL"
+MAGENTA="$BRAND"
+YELLOW="$RED"
 RESET=$'\033[0m'
 BOLD=$'\033[1m'
 DIM=$'\033[2m'
@@ -447,6 +464,15 @@ chmod 644 "$ETC/lib/colors.sh"
 cat > "$ETC/lib/helpers.sh" << '__EMBED_EOF__'
 #!/bin/bash
 # mytunnel lib/helpers.sh
+# Fallback palet: dipakai HANYA bila lib/colors.sh tidak ada/ gagal di-source.
+# Semua skrip memuat colors.sh lebih dulu, jadi ini jaring pengaman terakhir -
+# satu tempat, bukan salinan di tiap skrip.
+BORDER="${BORDER:-$'\033[38;2;64;196;255m'}"; BRAND="${BRAND:-$'\033[38;2;255;128;171m'}"
+LABEL="${LABEL:-$'\033[38;2;0;229;255m'}";  VALUE="${VALUE:-$'\033[38;2;178;255;89m'}"
+RED="${RED:-$'\033[38;2;255;82;82m'}";      RESET="${RESET:-$'\033[0m'}"
+BOLD="${BOLD:-$'\033[1m'}";                 DIM="${DIM:-$'\033[2m'}"
+BLUE="${BLUE:-$BORDER}"; CYAN="${CYAN:-$LABEL}"; GREEN="${GREEN:-$VALUE}"
+WHITE="${WHITE:-$VALUE}"; GREY="${GREY:-$LABEL}"; MAGENTA="${MAGENTA:-$BRAND}"; YELLOW="${YELLOW:-$RED}"
 MT_LOG="/var/log/mytunnel.log"
 [ -n "$MYTUNNEL_PREFIX" ] && MT_LOG="$MYTUNNEL_PREFIX/var/log/mytunnel.log"
 
@@ -482,7 +508,7 @@ BOX_W=58
 
 # baris dalam kotak, teks di-TENGAH. $1=teks  $2=warna opsional
 _box_center() {
-  local txt="${1:-}" col="${2:-}" len pad_l pad_r
+  local txt="${1:-}" col="${2:-${LABEL}}" len pad_l pad_r
   len=${#txt}
   [ "$len" -gt "$BOX_W" ] && { txt="${txt:0:$BOX_W}"; len=$BOX_W; }
   pad_l=$(( (BOX_W - len) / 2 ))
@@ -491,13 +517,53 @@ _box_center() {
     "$BLUE" "$pad_l" "" "$txt" "$pad_r" "" "$BLUE"
 }
 
+# Nilai berwarna + padding MANUAL. %-42s menghitung byte kode warna, jadi nilai
+# berwarna tidak boleh dipadatkan oleh printf (kotak jadi miring). Di sini padding
+# dihitung dari panjang teks polos, warna ditambahkan setelahnya.
+_box_val() {
+  local v="${1:-}" w="${2:-42}" p vl
+  vl=$(_vis_len "$v")
+  [ "$vl" -gt "$w" ] && { v="${v:0:$w}"; vl="$w"; }
+  p=$(( w - vl )); [ "$p" -lt 0 ] && p=0
+  printf '%s%s%s%*s' "$VALUE" "$v" "$RESET" "$p" ""
+}
+
 # baris dalam kotak, "label : nilai" rata kiri (label lebar tetap -> titik dua sejajar)
 _box_row() {
   # label 11 (muat "Client Name"), value 42 -> total isi = 1+11+3+42+1 = 58
   local label="${1:-}" value="${2:-}"
-  [ "${#value}" -gt 42 ] && value="${value:0:42}"
-  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %-42s %s│${RESET}\n" \
-    "$BLUE" "$label" "$value" "$BLUE"
+  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %s %s│${RESET}\n" \
+    "$BLUE" "$label" "$(_box_val "$value")" "$BLUE"
+}
+
+# panjang teks yang TERLIHAT (kode warna ANSI dibuang). Dipakai semua padding
+# kotak supaya isi berwarna tidak menggeser garis │.
+_vis_len() {
+  local t="${1:-}"
+  t=$(printf '%s' "$t" | sed 's/\x1b\[[0-9;]*m//g')
+  printf '%s' "${#t}"
+}
+
+# Baris menu di dalam kotak: nomor opsi merah, nama opsi label(cyan).
+# Padding dihitung dari teks polos -> garis kotak tetap rata walau ada warna.
+_menu_row() {
+  local t="${1:-}" num="" rest="" p pad tlen
+  tlen=$(_vis_len "$t")
+  # TIDAK dipotong: teks kepanjangan dibiarkan seperti `printf %-56s` dulu
+  # (memotong = data akun hilang, mis. status "active" jadi "activ").
+  if [[ "$t" =~ ^([0-9]+\.\)|x\.\))[[:space:]]*(.*)$ ]]; then
+    num="${BASH_REMATCH[1]}"; rest="${BASH_REMATCH[2]}"
+  fi
+  p=$(( 56 - tlen )); [ "$p" -lt 0 ] && p=0
+  pad=$(printf '%*s' "$p" "")
+  if [ -n "$num" ]; then
+    case "$num" in
+      x.*|X.*) printf "%s│${RESET} ${RED}%s %s${RESET}%s %s│${RESET}\n" "$BLUE" "$num" "$rest" "$pad" "$BLUE" ;;
+      *)       printf "%s│${RESET} ${RED}%s${RESET} ${LABEL}%s${RESET}%s %s│${RESET}\n" "$BLUE" "$num" "$rest" "$pad" "$BLUE" ;;
+    esac
+  else
+    printf "%s│${RESET} ${LABEL}%s${RESET}%s %s│${RESET}\n" "$BLUE" "$t" "$pad" "$BLUE"
+  fi
 }
 
 _box_top()    { printf "%s┌──────────────────────────────────────────────────────────┐${RESET}\n" "$BLUE"; }
@@ -506,7 +572,7 @@ _box_bottom() { printf "%s└─────────────────
 
 # cetak teks di TENGAH kotak 60 kolom (di antara dua │). $1=teks $2=warna
 center_in_box() {
-  local txt="${1:-}" col="${2:-${BOLD}}" inner=58 len pad_l pad_r
+  local txt="${1:-}" col="${2:-${LABEL}}" inner=58 len pad_l pad_r
   len=${#txt}
   [ "$len" -gt "$inner" ] && { txt="${txt:0:$inner}"; len=$inner; }
   pad_l=$(( (inner - len) / 2 )); pad_r=$(( inner - len - pad_l ))
@@ -525,7 +591,7 @@ draw_box() {
     [ "$len" -gt "$inner" ] && title="${title:0:$inner}" && len=$inner
     local left=$(( (inner - len) / 2 ))
     local right=$(( inner - len - left ))
-    printf "${BLUE}│${RESET}%*s${BOLD}%s${RESET}%*s${BLUE}│${RESET}\n" "$left" "" "$title" "$right" ""
+    printf "${BLUE}│${RESET}%*s${BRAND}%s${RESET}%*s${BLUE}│${RESET}\n" "$left" "" "$title" "$right" ""
   fi
   printf "${BLUE}└"
   printf '─%.0s' $(seq 1 $inner)
@@ -692,8 +758,6 @@ XRAY_CFG="$XRAY_ETC/config.json"
 LOG="${MYTUNNEL_PREFIX:-}/var/log/mytunnel.log"
 [ -z "${MYTUNNEL_PREFIX:-}" ] && LOG="/var/log/mytunnel.log"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 
 _xray_cfg() { echo "$XRAY_CFG"; }
 _xray_bin() {
@@ -2025,9 +2089,6 @@ LOG="${MYTUNNEL_PREFIX:-}/var/log/mytunnel.log"
 [ -z "${MYTUNNEL_PREFIX:-}" ] && LOG="/var/log/mytunnel.log"
 # DOMAIN_FILE="$ETC/config/domain.txt"  # unused - _get_domain() uses cat directly
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"; GREY="${GREY:-$'\033[0;37m'}"
 
 # System users that must never be created/overwritten
 _SYS_DENY="root daemon bin sys sync games man lp mail news uucp proxy www-data backup list irc gnats nobody systemd-network systemd-resolve systemd-timesync messagebus syslog apt tss uuidd tcpdump avahi-autoipd usbmux dnsmasq rtkit cups-pkgslp saned sshd pollinate hermes"
@@ -2502,9 +2563,6 @@ XRAY_CFG="$XRAY_ETC/config.json"
 LOG="${MYTUNNEL_PREFIX:-}/var/log/mytunnel.log"
 [ -z "${MYTUNNEL_PREFIX:-}" ] && LOG="/var/log/mytunnel.log"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/xray_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"; GREY="${GREY:-$'\033[0;37m'}"
 
 _SYS_DENY="root daemon bin sys sync games man lp mail news uucp proxy www-data backup list irc gnats nobody systemd-network systemd-resolve systemd-timesync messagebus syslog apt tss uuidd tcpdump avahi-autoipd usbmux dnsmasq rtkit cups-pkgslp saned sshd pollinate hermes"
 
@@ -3055,9 +3113,6 @@ fi
 if [ -n "${MYTUNNEL_PREFIX:-}" ]; then LOG="$MYTUNNEL_PREFIX/var/log/mytunnel.log"; else LOG="/var/log/mytunnel.log"; fi
 # REAL_CRON_DIR removed (was unused) - cron dir is /etc/cron.d fixed
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/sysinfo.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"; GREY="${GREY:-$'\033[0;37m'}"
 
 fh_log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG" 2>/dev/null || true; }
 
@@ -3330,9 +3385,6 @@ fi
 if [ -n "${MYTUNNEL_PREFIX:-}" ]; then LOG="$MYTUNNEL_PREFIX/var/log/mytunnel.log"; XRAY_ETC="$MYTUNNEL_PREFIX/usr/local/etc/xray"; else LOG="/var/log/mytunnel.log"; XRAY_ETC="/usr/local/etc/xray"; fi
 XRAY_CFG="$XRAY_ETC/config.json"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/sysinfo.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"; GREY="${GREY:-$'\033[0;37m'}"
 
 ah_log(){ echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG" 2>/dev/null || true; }
 ah_mask_token(){
@@ -3483,11 +3535,6 @@ else
   [ -f /etc/mytunnel/lib/brand_guard.sh ] && . /etc/mytunnel/lib/brand_guard.sh 2>/dev/null || true
   command -v bg_set_brand >/dev/null 2>&1 || bg_set_brand() { bg_set "$@"; }
 fi
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"
-YELLOW="${YELLOW:-$'\033[1;33m'}"; CYAN="${CYAN:-$'\033[0;36m'}"
-BLUE="${BLUE:-$'\033[0;34m'}"; GREY="${GREY:-$'\033[0;37m'}"
-RESET="${RESET:-$'\033[0m'}"; BOLD="${BOLD:-$'\033[1m'}"
-DIM="${DIM:-$'\033[2m'}"
 
 show_header() {
   local brand
@@ -3497,7 +3544,7 @@ show_header() {
   [ -z "$brand" ] && brand="SUNEK VPN"
   clear 2>/dev/null || true
   _box_top
-  _box_center "$brand" "$BOLD"
+  _box_center "$brand" "$BRAND"
   _box_bottom
 }
 
@@ -3580,12 +3627,28 @@ show_version() {
   _box_bottom
 }
 
-# baris menu dua kolom: kiri 26 karakter, kanan sisanya -> selalu sejajar
+# Baris menu dua kolom: nomor opsi merah, nama opsi cyan. Padding dihitung dari
+# teks polos (bukan %-58s) supaya garis kotak tetap rata walau ada kode warna.
+_menu_cell() { # $1=teks sel  $2=lebar -> "NUM(merah) rest(cyan)" + padding
+  local t="${1:-}" w="${2:-25}" num="" rest="" p
+  if [[ "$t" =~ ^([0-9]+\.\)|x\.\))[[:space:]]*(.*)$ ]]; then
+    num="${BASH_REMATCH[1]}"; rest="${BASH_REMATCH[2]}"
+  fi
+  p=$(( w - $(_vis_len "$t") )); [ "$p" -lt 0 ] && p=0
+  if [ -n "$num" ]; then
+    case "$num" in
+      x.*|X.*) printf '%s%s %s%s' "$RED" "$num" "$rest" "$RESET" ;;
+      *)       printf '%s%s%s %s%s%s' "$RED" "$num" "$RESET" "$LABEL" "$rest" "$RESET" ;;
+    esac
+  else
+    printf '%s%s%s' "$LABEL" "$t" "$RESET"
+  fi
+  printf '%*s' "$p" ""
+}
+# isi baris = 58 = 1 spasi + 24 (kiri) + 2 + 31 (kanan)
 _box_menu2() {
-  local l="${1:-}" r="${2:-}" line
-  # isi = 1 spasi + 57 char + 0 = 58 -> total baris 60
-  line=$(printf '%-25s%s' " $l" "${r:+  $r}")
-  printf "%s│${RESET}${BOLD}%-58s${RESET}%s│${RESET}\n" "$BLUE" "$line" "$BLUE"
+  local l="${1:-}" r="${2:-}"
+  printf "%s│${RESET} %s  %s%s│${RESET}\n" "$BLUE" "$(_menu_cell "$l" 24)" "$(_menu_cell "$r" 31)" "$BLUE"
 }
 
 show_menu() {
@@ -3668,7 +3731,7 @@ while true; do
   show_status
   show_version
   show_menu
-  echo -ne "${BOLD}Select From Options [1-10 or x] : ${RESET}"
+  echo -ne "${VALUE}Select From Options [1-10 or x] : ${RESET}"
   read -r choice || break
   dispatch "$choice"
 done
@@ -3682,9 +3745,6 @@ cat > "$ETC/menu/ssh.sh" << '__EMBED_EOF__'
 MYTUNNEL_PREFIX="${MYTUNNEL_PREFIX:-}"
 if [ -n "$MYTUNNEL_PREFIX" ]; then BASE="$MYTUNNEL_PREFIX/etc/mytunnel"; else BASE="/etc/mytunnel"; fi
 for f in "$BASE/lib/colors.sh" "$BASE/lib/helpers.sh" "$BASE/lib/sysinfo.sh" "$BASE/lib/ssh_helpers.sh" "$BASE/lib/advanced_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-BLUE="${BLUE:-$'\033[0;34m'}"; CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"; GREY="${GREY:-$'\033[0;37m'}"
 DB="$BASE/db/ssh.txt"
 LOG="${MYTUNNEL_PREFIX:-}/var/log/mytunnel.log"
 [ -n "$MYTUNNEL_PREFIX" ] && LOG="$MYTUNNEL_PREFIX/var/log/mytunnel.log"
@@ -3717,7 +3777,7 @@ _show_user_list_numbered() {
   center_in_box "Daftar User SSH"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
   if [ ! -s "$DB" ]; then
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "(belum ada user)"
+    _menu_row "(belum ada user)"
   else
     local user exp limit status days pidl
     while IFS='|' read -r user _pass exp limit status; do
@@ -3725,7 +3785,7 @@ _show_user_list_numbered() {
       days=$(_days_left_calc "$exp")
       pidl=$(_ssh_pidlimit "$user" 2>/dev/null); [ -z "$pidl" ] && pidl=0
       printf -v _inner "%2d) %-13s exp:%-10s %3sd ip:%-2s pid:%-2s %-6s" "$i" "$user" "$exp" "$days" "${limit:-0}" "$pidl" "$status"
-      printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "$_inner"
+      _menu_row "$_inner"
       i=$((i+1))
     done < <(_list_users_raw)
   fi
@@ -4182,7 +4242,7 @@ do_check_login() {
   _ensure_db
   local total_online=0
   if [ ! -s "$DB" ]; then
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "(no account)"
+    _menu_row "(no account)"
   else
     local user _pass _exp _limit _status
     while IFS='|' read -r user _pass _exp _limit _status; do
@@ -4206,7 +4266,7 @@ do_check_login() {
     done < <(_list_users_raw)
   fi
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "Total Account: $total_online user login"
+  _menu_row "Total Account: $total_online user login"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   echo ""
   echo -ne "${GREY}Press Enter for Back to Manage${RESET}"; read -r _
@@ -4255,27 +4315,27 @@ while true; do
   center_in_box "SSH-Dropbear-OpenVPN"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) Create"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) Trial"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) Delete"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "4.) Renew/Extend"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "5.) Modify Password"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "6.) Check Users Login"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "7.) List Users"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" ""
+  _menu_row "1.) Create"
+  _menu_row "2.) Trial"
+  _menu_row "3.) Delete"
+  _menu_row "4.) Renew/Extend"
+  _menu_row "5.) Modify Password"
+  _menu_row "6.) Check Users Login"
+  _menu_row "7.) List Users"
+  _menu_row ""
   center_in_box "LOCK & UNLOCK"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "8.) Lock"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "9.) Unlock"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" ""
+  _menu_row "8.) Lock"
+  _menu_row "9.) Unlock"
+  _menu_row ""
   center_in_box "UTILITIES"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "10.) Check Config"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "11.) Recovery"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "12.) Edit Limit (IP/PID)"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "13.) Edit Limit (IP/PID) All"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "14.) Back to Menu"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "x.) Exit"
+  _menu_row "10.) Check Config"
+  _menu_row "11.) Recovery"
+  _menu_row "12.) Edit Limit (IP/PID)"
+  _menu_row "13.) Edit Limit (IP/PID) All"
+  _menu_row "14.) Back to Menu"
+  _menu_row "x.) Exit"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
-  echo -ne "${BOLD}Select From Options [1-14 or x] : ${RESET}"
+  echo -ne "${VALUE}Select From Options [1-14 or x] : ${RESET}"
   read -r c || break
   case "$c" in
     1) do_create ;;
@@ -4305,9 +4365,6 @@ cat > "$ETC/menu/vmess.sh" << '__EMBED_EOF__'
 MYTUNNEL_PREFIX="${MYTUNNEL_PREFIX:-}"
 if [ -n "$MYTUNNEL_PREFIX" ]; then BASE="$MYTUNNEL_PREFIX/etc/mytunnel"; else BASE="/etc/mytunnel"; fi
 for f in "$BASE/lib/colors.sh" "$BASE/lib/helpers.sh" "$BASE/lib/sysinfo.sh" "$BASE/lib/xray_helpers.sh" "$BASE/lib/proto_helpers.sh" "$BASE/lib/advanced_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-BLUE="${BLUE:-$'\033[0;34m'}"; CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"; GREY="${GREY:-$'\033[0;37m'}"
 PROTO="vmess"
 DB="$BASE/db/vmess.txt"
 LOG="${MYTUNNEL_PREFIX:-}/var/log/mytunnel.log"
@@ -4340,7 +4397,7 @@ _show_user_list_numbered() {
   center_in_box "Daftar User VMESS"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
   if [ ! -s "$DB" ]; then
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "(belum ada user)"
+    _menu_row "(belum ada user)"
   else
     local user exp limit quota status days
     while IFS='|' read -r user _id exp limit quota _used status; do
@@ -4348,7 +4405,7 @@ _show_user_list_numbered() {
       days=$(_days_left_calc "$exp")
       [ "$days" -lt 0 ] && days=0
       printf -v _inner "%2d) %-12s exp:%-10s %3sd q:%-3s lim:%-2s %-6s" "$i" "$user" "$exp" "$days" "${quota:-0}" "${limit:-0}" "$status"
-      printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "$_inner"
+      _menu_row "$_inner"
       i=$((i+1))
     done < <(_list_users_raw)
   fi
@@ -4621,7 +4678,7 @@ do_list() {
   center_in_box "$_inner"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
   if [ ! -s "$DB" ]; then
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "(kosong)"
+    _menu_row "(kosong)"
   else
     local user exp limit quota status days cnt i=1
     while IFS='|' read -r user _id exp limit quota _used status; do
@@ -4630,7 +4687,7 @@ do_list() {
       [ "$days" -lt 0 ] && days=0
       cnt=$(_xray_online_cnt "$user" 2>/dev/null); [[ "$cnt" =~ ^[0-9]+$ ]] || cnt=0
       printf -v _inner "%2d %-10s %-10s %3sd %3s %3s %3s %-6s" "$i" "$user" "$exp" "$days" "${limit:-0}" "${quota:-0}" "$cnt" "$status"
-      printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "$_inner"
+      _menu_row "$_inner"
       i=$((i+1))
     done < <(_list_users_raw)
   fi
@@ -4786,7 +4843,7 @@ do_check_login() {
   total=$(grep -v '^\s*$' "$DB" 2>/dev/null | grep -v '^#' | wc -l | tr -d ' ')
   [ -z "$total" ] && total=0
   if [ "$total" -eq 0 ] 2>/dev/null; then
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "(no account)"
+    _menu_row "(no account)"
   else
     local user _id _exp _limit _quota _used _status
     while IFS='|' read -r user _id _exp _limit _quota _used _status; do
@@ -4804,7 +4861,7 @@ do_check_login() {
     done < <(_list_users_raw)
   fi
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "Total Account: $total users login"
+  _menu_row "Total Account: $total users login"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   echo -e "${GREY}Usage=quota · Total=limit IP · Online=sesi aktif sekarang · Log=baris access.log${RESET}"
   echo ""
@@ -4818,26 +4875,26 @@ while true; do
   center_in_box "VMESS"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) Create"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) Create [Custom UUID]"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) Trial"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "4.) Delete"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "5.) Renew/Extend"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "6.) Modify UUID"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "7.) Check Users Login"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "8.) List Users"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" ""
+  _menu_row "1.) Create"
+  _menu_row "2.) Create [Custom UUID]"
+  _menu_row "3.) Trial"
+  _menu_row "4.) Delete"
+  _menu_row "5.) Renew/Extend"
+  _menu_row "6.) Modify UUID"
+  _menu_row "7.) Check Users Login"
+  _menu_row "8.) List Users"
+  _menu_row ""
   center_in_box "LOCK & UNLOCK"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "9.) Lock"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "10.) Unlock"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" ""
+  _menu_row "9.) Lock"
+  _menu_row "10.) Unlock"
+  _menu_row ""
   center_in_box "UTILITIES"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "11.) Check Config"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "12.) Recovery"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "13.) Back to Menu"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "x.) Exit"
+  _menu_row "11.) Check Config"
+  _menu_row "12.) Recovery"
+  _menu_row "13.) Back to Menu"
+  _menu_row "x.) Exit"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
-  echo -ne "${BOLD}Select From Options : ${RESET}"
+  echo -ne "${VALUE}Select From Options : ${RESET}"
   read -r c || break
   case "$c" in
     1) do_create ;;
@@ -4866,9 +4923,6 @@ cat > "$ETC/menu/vless.sh" << '__EMBED_EOF__'
 MYTUNNEL_PREFIX="${MYTUNNEL_PREFIX:-}"
 if [ -n "$MYTUNNEL_PREFIX" ]; then BASE="$MYTUNNEL_PREFIX/etc/mytunnel"; else BASE="/etc/mytunnel"; fi
 for f in "$BASE/lib/colors.sh" "$BASE/lib/helpers.sh" "$BASE/lib/sysinfo.sh" "$BASE/lib/xray_helpers.sh" "$BASE/lib/proto_helpers.sh" "$BASE/lib/advanced_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-BLUE="${BLUE:-$'\033[0;34m'}"; CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"; GREY="${GREY:-$'\033[0;37m'}"
 PROTO="vless"
 DB="$BASE/db/vless.txt"
 LOG="${MYTUNNEL_PREFIX:-}/var/log/mytunnel.log"
@@ -4901,7 +4955,7 @@ _show_user_list_numbered() {
   center_in_box "Daftar User VLESS"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
   if [ ! -s "$DB" ]; then
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "(belum ada user)"
+    _menu_row "(belum ada user)"
   else
     local user exp limit quota status days
     while IFS='|' read -r user _id exp limit quota _used status; do
@@ -4909,7 +4963,7 @@ _show_user_list_numbered() {
       days=$(_days_left_calc "$exp")
       [ "$days" -lt 0 ] && days=0
       printf -v _inner "%2d) %-12s exp:%-10s %3sd q:%-3s lim:%-2s %-6s" "$i" "$user" "$exp" "$days" "${quota:-0}" "${limit:-0}" "$status"
-      printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "$_inner"
+      _menu_row "$_inner"
       i=$((i+1))
     done < <(_list_users_raw)
   fi
@@ -5182,7 +5236,7 @@ do_list() {
   center_in_box "$_inner"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
   if [ ! -s "$DB" ]; then
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "(kosong)"
+    _menu_row "(kosong)"
   else
     local user exp limit quota status days cnt i=1
     while IFS='|' read -r user _id exp limit quota _used status; do
@@ -5191,7 +5245,7 @@ do_list() {
       [ "$days" -lt 0 ] && days=0
       cnt=$(_xray_online_cnt "$user" 2>/dev/null); [[ "$cnt" =~ ^[0-9]+$ ]] || cnt=0
       printf -v _inner "%2d %-10s %-10s %3sd %3s %3s %3s %-6s" "$i" "$user" "$exp" "$days" "${limit:-0}" "${quota:-0}" "$cnt" "$status"
-      printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "$_inner"
+      _menu_row "$_inner"
       i=$((i+1))
     done < <(_list_users_raw)
   fi
@@ -5347,7 +5401,7 @@ do_check_login() {
   total=$(grep -v '^\s*$' "$DB" 2>/dev/null | grep -v '^#' | wc -l | tr -d ' ')
   [ -z "$total" ] && total=0
   if [ "$total" -eq 0 ] 2>/dev/null; then
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "(no account)"
+    _menu_row "(no account)"
   else
     local user _id _exp _limit _quota _used _status
     while IFS='|' read -r user _id _exp _limit _quota _used _status; do
@@ -5365,7 +5419,7 @@ do_check_login() {
     done < <(_list_users_raw)
   fi
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "Total Account: $total users login"
+  _menu_row "Total Account: $total users login"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   echo -e "${GREY}Usage=quota · Total=limit IP · Online=sesi aktif sekarang · Log=baris access.log${RESET}"
   echo ""
@@ -5379,26 +5433,26 @@ while true; do
   center_in_box "VLESS"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) Create"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) Create [Custom UUID]"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) Trial"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "4.) Delete"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "5.) Renew/Extend"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "6.) Modify UUID"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "7.) Check Users Login"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "8.) List Users"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" ""
+  _menu_row "1.) Create"
+  _menu_row "2.) Create [Custom UUID]"
+  _menu_row "3.) Trial"
+  _menu_row "4.) Delete"
+  _menu_row "5.) Renew/Extend"
+  _menu_row "6.) Modify UUID"
+  _menu_row "7.) Check Users Login"
+  _menu_row "8.) List Users"
+  _menu_row ""
   center_in_box "LOCK & UNLOCK"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "9.) Lock"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "10.) Unlock"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" ""
+  _menu_row "9.) Lock"
+  _menu_row "10.) Unlock"
+  _menu_row ""
   center_in_box "UTILITIES"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "11.) Check Config"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "12.) Recovery"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "13.) Back to Menu"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "x.) Exit"
+  _menu_row "11.) Check Config"
+  _menu_row "12.) Recovery"
+  _menu_row "13.) Back to Menu"
+  _menu_row "x.) Exit"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
-  echo -ne "${BOLD}Select From Options : ${RESET}"
+  echo -ne "${VALUE}Select From Options : ${RESET}"
   read -r c || break
   case "$c" in
     1) do_create ;;
@@ -5427,9 +5481,6 @@ cat > "$ETC/menu/trojan.sh" << '__EMBED_EOF__'
 MYTUNNEL_PREFIX="${MYTUNNEL_PREFIX:-}"
 if [ -n "$MYTUNNEL_PREFIX" ]; then BASE="$MYTUNNEL_PREFIX/etc/mytunnel"; else BASE="/etc/mytunnel"; fi
 for f in "$BASE/lib/colors.sh" "$BASE/lib/helpers.sh" "$BASE/lib/sysinfo.sh" "$BASE/lib/xray_helpers.sh" "$BASE/lib/proto_helpers.sh" "$BASE/lib/advanced_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-BLUE="${BLUE:-$'\033[0;34m'}"; CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"; GREY="${GREY:-$'\033[0;37m'}"
 PROTO="trojan"
 DB="$BASE/db/trojan.txt"
 LOG="${MYTUNNEL_PREFIX:-}/var/log/mytunnel.log"
@@ -5462,7 +5513,7 @@ _show_user_list_numbered() {
   center_in_box "Daftar User TROJAN"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
   if [ ! -s "$DB" ]; then
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "(belum ada user)"
+    _menu_row "(belum ada user)"
   else
     local user exp limit quota status days
     while IFS='|' read -r user _id exp limit quota _used status; do
@@ -5470,7 +5521,7 @@ _show_user_list_numbered() {
       days=$(_days_left_calc "$exp")
       [ "$days" -lt 0 ] && days=0
       printf -v _inner "%2d) %-12s exp:%-10s %3sd q:%-3s lim:%-2s %-6s" "$i" "$user" "$exp" "$days" "${quota:-0}" "${limit:-0}" "$status"
-      printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "$_inner"
+      _menu_row "$_inner"
       i=$((i+1))
     done < <(_list_users_raw)
   fi
@@ -5742,7 +5793,7 @@ do_list() {
   center_in_box "$_inner"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
   if [ ! -s "$DB" ]; then
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "(kosong)"
+    _menu_row "(kosong)"
   else
     local user exp limit quota status days cnt i=1
     while IFS='|' read -r user _id exp limit quota _used status; do
@@ -5751,7 +5802,7 @@ do_list() {
       [ "$days" -lt 0 ] && days=0
       cnt=$(_xray_online_cnt "$user" 2>/dev/null); [[ "$cnt" =~ ^[0-9]+$ ]] || cnt=0
       printf -v _inner "%2d %-10s %-10s %3sd %3s %3s %3s %-6s" "$i" "$user" "$exp" "$days" "${limit:-0}" "${quota:-0}" "$cnt" "$status"
-      printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "$_inner"
+      _menu_row "$_inner"
       i=$((i+1))
     done < <(_list_users_raw)
   fi
@@ -5907,7 +5958,7 @@ do_check_login() {
   total=$(grep -v '^\s*$' "$DB" 2>/dev/null | grep -v '^#' | wc -l | tr -d ' ')
   [ -z "$total" ] && total=0
   if [ "$total" -eq 0 ] 2>/dev/null; then
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "(no account)"
+    _menu_row "(no account)"
   else
     local user _id _exp _limit _quota _used _status
     while IFS='|' read -r user _id _exp _limit _quota _used _status; do
@@ -5925,7 +5976,7 @@ do_check_login() {
     done < <(_list_users_raw)
   fi
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "Total Account: $total users login"
+  _menu_row "Total Account: $total users login"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   echo -e "${GREY}Usage=quota · Total=limit IP · Online=sesi aktif sekarang · Log=baris access.log${RESET}"
   echo ""
@@ -5939,26 +5990,26 @@ while true; do
   center_in_box "TROJAN"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) Create"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) Create [Custom Password]"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) Trial"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "4.) Delete"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "5.) Renew/Extend"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "6.) Modify Password"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "7.) Check Users Login"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "8.) List Users"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" ""
+  _menu_row "1.) Create"
+  _menu_row "2.) Create [Custom Password]"
+  _menu_row "3.) Trial"
+  _menu_row "4.) Delete"
+  _menu_row "5.) Renew/Extend"
+  _menu_row "6.) Modify Password"
+  _menu_row "7.) Check Users Login"
+  _menu_row "8.) List Users"
+  _menu_row ""
   center_in_box "LOCK & UNLOCK"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "9.) Lock"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "10.) Unlock"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" ""
+  _menu_row "9.) Lock"
+  _menu_row "10.) Unlock"
+  _menu_row ""
   center_in_box "UTILITIES"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "11.) Check Config"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "12.) Recovery"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "13.) Back to Menu"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "x.) Exit"
+  _menu_row "11.) Check Config"
+  _menu_row "12.) Recovery"
+  _menu_row "13.) Back to Menu"
+  _menu_row "x.) Exit"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
-  echo -ne "${BOLD}Select From Options : ${RESET}"
+  echo -ne "${VALUE}Select From Options : ${RESET}"
   read -r c || break
   case "$c" in
     1) do_create ;;
@@ -5987,33 +6038,30 @@ cat > "$ETC/menu/features.sh" << '__EMBED_EOF__'
 MYTUNNEL_PREFIX="${MYTUNNEL_PREFIX:-}"
 if [ -n "$MYTUNNEL_PREFIX" ]; then BASE="$MYTUNNEL_PREFIX/etc/mytunnel"; else BASE="/etc/mytunnel"; fi
 for f in "$BASE/lib/colors.sh" "$BASE/lib/helpers.sh" "$BASE/lib/features_helpers.sh" "$BASE/lib/advanced_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"; GREY="${GREY:-$'\033[0;37m'}"
 
 while true; do
   clear 2>/dev/null || true
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
   center_in_box "FEATURES"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" " 1.) Check Bandwidth"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" " 2.) Set Date Auto Reboot"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" " 3.) Lock Time (Ban 1 Akun)"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" " 4.) Speed VPS"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" " 5.) Change Dropbear Version"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" " 6.) Check All Service"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" " 7.) Backup Configuration VPS"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" " 8.) Restore Configuration VPS"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" " 9.) Change Domain VPS"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "10.) Change Banner & Response"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "11.) Start/Stop Service"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "12.) Security SYN ETC"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "13.) Set Auto Update"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "14.) Information System"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "15.) Dropbear Version (legacy)"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "16.) Advanced (WARP, Routing, SlowDNS)"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "17.) Back to Menu"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" " x.) Exit"
+  _menu_row " 1.) Check Bandwidth"
+  _menu_row " 2.) Set Date Auto Reboot"
+  _menu_row " 3.) Lock Time (Ban 1 Akun)"
+  _menu_row " 4.) Speed VPS"
+  _menu_row " 5.) Change Dropbear Version"
+  _menu_row " 6.) Check All Service"
+  _menu_row " 7.) Backup Configuration VPS"
+  _menu_row " 8.) Restore Configuration VPS"
+  _menu_row " 9.) Change Domain VPS"
+  _menu_row "10.) Change Banner & Response"
+  _menu_row "11.) Start/Stop Service"
+  _menu_row "12.) Security SYN ETC"
+  _menu_row "13.) Set Auto Update"
+  _menu_row "14.) Information System"
+  _menu_row "15.) Dropbear Version (legacy)"
+  _menu_row "16.) Advanced (WARP, Routing, SlowDNS)"
+  _menu_row "17.) Back to Menu"
+  _menu_row " x.) Exit"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   echo -ne "${BOLD}Select [1-17 or x]: ${RESET}"
   read -r c || break
@@ -6049,9 +6097,6 @@ cat > "$ETC/menu/bot.sh" << '__EMBED_EOF__'
 MYTUNNEL_PREFIX="${MYTUNNEL_PREFIX:-}"
 if [ -n "$MYTUNNEL_PREFIX" ]; then BASE="$MYTUNNEL_PREFIX/etc/mytunnel"; else BASE="/etc/mytunnel"; fi
 for f in "$BASE/lib/colors.sh" "$BASE/lib/helpers.sh" "$BASE/lib/advanced_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"; GREY="${GREY:-$'\033[0;37m'}"
 CONF="$BASE/config/bot.conf"
 SERVICE="mytunnel-bot"
 
@@ -6186,20 +6231,20 @@ while true; do
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
   center_in_box "SETUP BOT TELEGRAM"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-  bot_status | while IFS= read -r line; do printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "$line"; done
+  bot_status | while IFS= read -r line; do _menu_row "$line"; done
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) Set Token & Admin ID"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) Test Kirim Pesan"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) Aktifkan / Start Bot"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "4.) Nonaktifkan / Stop Bot"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "5.) Hapus Config"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "6.) Lihat Log"
+  _menu_row "1.) Set Token & Admin ID"
+  _menu_row "2.) Test Kirim Pesan"
+  _menu_row "3.) Aktifkan / Start Bot"
+  _menu_row "4.) Nonaktifkan / Stop Bot"
+  _menu_row "5.) Hapus Config"
+  _menu_row "6.) Lihat Log"
   _ne=$([ "$(sed -n 's/^NOTIFY_EXPIRED=//p' "$BASE/config/notify.conf" 2>/dev/null | head -1)" = off ] && echo OFF || echo ON)
   _nm=$([ "$(sed -n 's/^NOTIFY_MULTILOGIN=//p' "$BASE/config/notify.conf" 2>/dev/null | head -1)" = off ] && echo OFF || echo ON)
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "7.) Notifikasi Expired      [$_ne]"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "8.) Notifikasi Multi Login  [$_nm]"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "9.) Test Notifikasi (expired + multi login)"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "0.) Back to Menu   x.) Exit"
+  _menu_row "7.) Notifikasi Expired      [$_ne]"
+  _menu_row "8.) Notifikasi Multi Login  [$_nm]"
+  _menu_row "9.) Test Notifikasi (expired + multi login)"
+  _menu_row "0.) Back to Menu   x.) Exit"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   echo -ne "${BOLD}Select [1-9, 0 or x]: ${RESET}"
   read -r c
@@ -6233,9 +6278,6 @@ cat > "$ETC/menu/advanced.sh" << '__EMBED_EOF__'
 MYTUNNEL_PREFIX="${MYTUNNEL_PREFIX:-}"
 if [ -n "$MYTUNNEL_PREFIX" ]; then BASE="$MYTUNNEL_PREFIX/etc/mytunnel"; else BASE="/etc/mytunnel"; fi
 for f in "$BASE/lib/colors.sh" "$BASE/lib/helpers.sh" "$BASE/lib/advanced_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"; GREY="${GREY:-$'\033[0;37m'}"
 
 while true; do
   clear 2>/dev/null || true
@@ -6258,12 +6300,12 @@ while true; do
   fi
   printf "${BLUE}│${RESET} WARP: %-10s Routing: %-12s SlowDNS: %-9s${BLUE}│${RESET}\n" "$_warp" "$_routing" "$_slowdns"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) WARP Cloudflare"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) Routing Xray"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) SlowDNS"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "4.) Layanan SSH Tambahan (Squid/UDPGW/OHP)"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "5.) Back to Features"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "x.) Exit"
+  _menu_row "1.) WARP Cloudflare"
+  _menu_row "2.) Routing Xray"
+  _menu_row "3.) SlowDNS"
+  _menu_row "4.) Layanan SSH Tambahan (Squid/UDPGW/OHP)"
+  _menu_row "5.) Back to Features"
+  _menu_row "x.) Exit"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   echo -ne "${BOLD}Select [1-5 or x]: ${RESET}"
   read -r c || break
@@ -6296,8 +6338,6 @@ DOMAIN_FILE="$ETC/config/domain.txt"
 # source colors/helpers if present
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
 # fallback colors
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 
 get_public_ip() {
   local ip=""
@@ -6438,8 +6478,6 @@ ETC="${BASE}/etc/mytunnel"
 LOG="${BASE}/var/log/mytunnel.log"
 SYSCTL_DIR="${BASE}/etc/sysctl.d"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 
 ensure_swap() {
   local mem swap_kb need
@@ -6744,8 +6782,6 @@ CERT_DIR="$ETC/cert"
 ACME_HOME="$HOME/.acme.sh"
 [ -n "$BASE" ] && ACME_HOME="$BASE$ACME_HOME"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 
 die() { echo -e "${RED}✗ $1${RESET}" | tee -a "$LOG" 2>/dev/null || true; echo -e "${YELLOW}Penyebab: $2${RESET}" >&2; exit 1; }
 
@@ -7145,8 +7181,6 @@ XRAY_BIN="${BASE}/usr/local/bin/xray"
 XRAY_CFG="$XRAY_ETC/config.json"
 XRAY_LOGDIR="${BASE}/var/log/xray"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 
 # Baris edukasi (sumber/checksum/peringatan lisensi/backup) hanya dicetak saat
 # skrip dipanggil MANUAL atau dengan MYTUNNEL_VERBOSE=1. Installer otomatis
@@ -7547,8 +7581,6 @@ NGINX_CONF_DIR="${BASE}/etc/nginx"
 NGINX_SITE="$NGINX_CONF_DIR/conf.d/mytunnel.conf"
 NGINX_MAIN="$NGINX_CONF_DIR/nginx.conf"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 
 # Baris edukasi (sumber/checksum/peringatan lisensi/backup) hanya dicetak saat
 # skrip dipanggil MANUAL atau dengan MYTUNNEL_VERBOSE=1. Installer otomatis
@@ -8267,8 +8299,6 @@ DB_CONF="${BASE}/etc/default/dropbear"
 BANNER_SRC="$ETC/config/banner.txt"
 BANNER_DST="${BASE}/etc/mytunnel/banner.txt"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 
 die() { echo -e "${RED}✗ $1${RESET}" | tee -a "$LOG" 2>/dev/null || true; echo -e "${YELLOW}Penyebab: $2${RESET}" >&2; exit 1; }
 
@@ -8548,7 +8578,6 @@ PF="${ETC}/config/ports.conf"
 SSHD_CFG="${BASE}/etc/ssh/sshd_config"
 [ -z "$BASE" ] && SSHD_CFG="/etc/ssh/sshd_config"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"; CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 
 # Baris edukasi (sumber/checksum/peringatan lisensi/backup) hanya ditampilkan
 # saat skrip dipanggil MANUAL atau dengan --verbose. Installer otomatis
@@ -8831,7 +8860,6 @@ ETC="${BASE}/etc/mytunnel"
 LOG="${BASE}/var/log/mytunnel.log"
 PF="${ETC}/config/ports.conf"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"; CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 
 # Baris edukasi (sumber/checksum/peringatan lisensi/backup) hanya ditampilkan
 # saat skrip dipanggil MANUAL atau dengan --verbose. Installer otomatis
@@ -9039,7 +9067,6 @@ ETC="${BASE}/etc/mytunnel"
 LOG="${BASE}/var/log/mytunnel.log"
 PF="${ETC}/config/ports.conf"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/advanced_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"; CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 
 # Baris edukasi (sumber/checksum/peringatan lisensi/backup) hanya ditampilkan
 # saat skrip dipanggil MANUAL atau dengan --verbose. Installer otomatis
@@ -9289,8 +9316,6 @@ LOG="${BASE}/var/log/mytunnel.log"
 PF="${ETC}/config/ports.conf"
 CONF="${BASE}/etc/udp/config.json"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/advanced_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; DIM="${DIM:-$'\033[2m'}"; GREY="${GREY:-$'\033[0;37m'}"; RESET="${RESET:-$'\033[0m'}"
 
 # Baris edukasi (sumber/checksum/peringatan lisensi/backup) hanya ditampilkan
 # saat skrip dipanggil MANUAL atau dengan --verbose. Installer otomatis
@@ -9507,7 +9532,6 @@ ETC="${BASE}/etc/mytunnel"
 LOG="${BASE}/var/log/mytunnel.log"
 PF="${ETC}/config/ports.conf"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/advanced_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"; CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 
 # Baris edukasi (sumber/checksum/peringatan lisensi/backup) hanya ditampilkan
 # saat skrip dipanggil MANUAL atau dengan --verbose. Installer otomatis
@@ -9789,7 +9813,6 @@ LOG="${BASE}/var/log/mytunnel.log"
 PF="${ETC}/config/ports.conf"
 DOMAIN_FILE="${ETC}/config/domain.txt"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/advanced_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"; CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 
 # Baris edukasi (sumber/checksum/peringatan lisensi/backup) hanya ditampilkan
 # saat skrip dipanggil MANUAL atau dengan --verbose. Installer otomatis
@@ -10499,7 +10522,6 @@ BASE="${MYTUNNEL_PREFIX:-}"
 ETC="${BASE}/etc/mytunnel"
 LOG="${BASE}/var/log/mytunnel.log"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"; CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 install_logrotate(){
   local src="$ETC/logrotate.d/mytunnel"
   local dst="/etc/logrotate.d/mytunnel"
@@ -10594,8 +10616,6 @@ NGINX_MAIN="${BASE}/etc/nginx/nginx.conf"
 # CERT_CRT="$ETC/cert/fullchain.crt"
 # CERT_KEY="$ETC/cert/private.key"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 
 die() { echo -e "${RED}✗ $1${RESET}" | tee -a "$LOG" 2>/dev/null || true; echo -e "${YELLOW}Penyebab: $2${RESET}" >&2; exit 1; }
 
@@ -10891,7 +10911,6 @@ ETC="${BASE}/etc/mytunnel"
 BIN="${BASE}/usr/local/bin"
 LOG="${BASE}/var/log/mytunnel.log"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"; RESET="${RESET:-$'\033[0m'}"
 
 _unmask_nginx(){
   # nginx pernah di-mask (temuan lapangan: unit ter-mask -> nginx mati, semua
@@ -10993,7 +11012,6 @@ ETC="${BASE}/etc/mytunnel"
 BIN="${BASE}/usr/local/bin"
 LOG="${BASE}/var/log/mytunnel.log"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"; RESET="${RESET:-$'\033[0m'}"
 
 _unmask_nginx(){
   # nginx pernah di-mask (temuan lapangan: unit ter-mask -> nginx mati, semua
@@ -11572,7 +11590,6 @@ BASE="${MYTUNNEL_PREFIX:-}"
 ETC="${BASE}/etc/mytunnel"
 LOG="${BASE}/var/log/mytunnel.log"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/advanced_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"; CYAN="${CYAN:-$'\033[0;36m'}"; RESET="${RESET:-$'\033[0m'}"
 die(){ echo -e "${RED}✗ $1${RESET}" | tee -a "$LOG" 2>/dev/null || true; echo -e "${YELLOW}Penyebab: $2${RESET}" >&2; exit 1; }
 _log(){ echo "[$(date '+%Y-%m-%d %H:%M:%S')] zivpn: $1" >> "$LOG" 2>/dev/null || true; }
 
@@ -12142,9 +12159,15 @@ cat > "$LR_DIR/lib/common.sh" <<'__EMBED_EOF__'
 LR_VERSION="1.0.0"
 
 # ── warna ───────────────────────────────────────────────────
+# SATU sumber palet (sama dengan /etc/mytunnel/lib/colors.sh):
+#   border #40C4FF | brand #FF80AB | label #00E5FF | value #B2FF59 | red #FF5252
+LR_BORDER=$'\033[38;2;64;196;255m'; LR_BRAND=$'\033[38;2;255;128;171m'
+LR_LABEL=$'\033[38;2;0;229;255m';   LR_VALUE=$'\033[38;2;178;255;89m'
+LR_RED=$'\033[38;2;255;82;82m';     LR_RESET=$'\033[0m'; LR_BOLD=$'\033[1m'
 if [ -t 1 ] && [ "${NO_COLOR:-}" != "1" ]; then
-  R=$'\e[31m'; G=$'\e[32m'; Y=$'\e[33m'; B=$'\e[34m'; C=$'\e[36m'; N=$'\e[0m'; BOLD=$'\e[1m'
-else R=""; G=""; Y=""; B=""; C=""; N=""; BOLD=""; fi
+  R="$LR_RED"; G="$LR_VALUE"; Y="$LR_RED"; B="$LR_BORDER"; C="$LR_LABEL"
+  N="$LR_RESET"; BOLD="$LR_BOLD"; BRAND_C="$LR_BRAND"
+else R=""; G=""; Y=""; B=""; C=""; N=""; BOLD=""; BRAND_C=""; fi
 
 lr_die(){ printf '%s[!]%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
 lr_ok(){  printf '%s[+]%s %s\n' "$G" "$N" "$*"; }
@@ -14223,9 +14246,6 @@ XRAY_ETC="${MYTUNNEL_PREFIX:-}/usr/local/etc/xray"
 [ -z "$MYTUNNEL_PREFIX" ] && XRAY_ETC="/usr/local/etc/xray"
 XRAY_CFG="$XRAY_ETC/config.json"
 for f in "$BASE/lib/colors.sh" "$BASE/lib/helpers.sh" "$BASE/lib/advanced_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"; GREY="${GREY:-$'\033[0;37m'}"
 WGCF_URL="https://github.com/ViRb3/wgcf/releases/latest/download/wgcf_linux_amd64"
 WGCF_SHA=""  # upstream tidak publish sha tetap; tampilkan url dan verifikasi manual
 WGCF_BIN="${MYTUNNEL_PREFIX:-}/usr/local/bin/wgcf"
@@ -14358,16 +14378,17 @@ while true; do
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
   center_in_box "WARP CLOUDFLARE"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "Sumber: github.com/ViRb3/wgcf (HTTPS)"
-  if warp_xray_has_warp 2>/dev/null; then printf "${BLUE}│${RESET} Outbound warp: ${GREEN}%-42s${RESET} ${BLUE}│${RESET}\n" "ADA"; else printf "${BLUE}│${RESET} Outbound warp: ${YELLOW}%-42s${RESET} ${BLUE}│${RESET}\n" "TIDAK ADA"; fi
+  _menu_row "Sumber: github.com/ViRb3/wgcf (HTTPS)"
+  if warp_xray_has_warp 2>/dev/null; then _wv="ADA"; _wc="$VALUE"; else _wv="TIDAK ADA"; _wc="$RED"; fi
+    printf "%s│${RESET} Outbound warp: %s%s${RESET}%*s %s│${RESET}\n" "$BLUE" "$_wc" "$_wv" "$((42-${#_wv}))" "" "$BLUE"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) Install wgcf + Registrasi"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) Aktifkan Outbound warp di Xray"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) Nonaktifkan Outbound warp"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "4.) Cek Status & IP"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "5.) Ganti License WARP+"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "6.) Uninstall"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "7.) Back"
+  _menu_row "1.) Install wgcf + Registrasi"
+  _menu_row "2.) Aktifkan Outbound warp di Xray"
+  _menu_row "3.) Nonaktifkan Outbound warp"
+  _menu_row "4.) Cek Status & IP"
+  _menu_row "5.) Ganti License WARP+"
+  _menu_row "6.) Uninstall"
+  _menu_row "7.) Back"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   echo -ne "${BOLD}Select [1-7]: ${RESET}"
   read -r c
@@ -14395,9 +14416,6 @@ XRAY_ETC="${MYTUNNEL_PREFIX:-}/usr/local/etc/xray"
 [ -z "$MYTUNNEL_PREFIX" ] && XRAY_ETC="/usr/local/etc/xray"
 XRAY_CFG="$XRAY_ETC/config.json"
 for f in "$BASE/lib/colors.sh" "$BASE/lib/helpers.sh" "$BASE/lib/advanced_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"; GREY="${GREY:-$'\033[0;37m'}"
 
 routing_outbounds(){
   if ! command -v jq >/dev/null 2>&1; then echo -e "${RED}jq dibutuhkan${RESET}"; return 1; fi
@@ -14566,19 +14584,19 @@ while true; do
     printf "${BLUE}│${RESET} Outbounds: %-43s ${BLUE}│${RESET}\n" "$(jq -r '.outbounds[].tag' "$XRAY_CFG" 2>/dev/null | tr '\n' ' ' | cut -c1-43)"
     printf "${BLUE}│${RESET} Rules: %-46s ${BLUE}│${RESET}\n" "$(jq '.routing.rules | length' "$XRAY_CFG" 2>/dev/null) rule(s)"
   else
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "jq/config tidak tersedia"
+    _menu_row "jq/config tidak tersedia"
   fi
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "OUTBOUNDS"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) List Outbounds"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) Tambah Outbound"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) Hapus Outbound"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "RULES (prioritas atas->bawah)"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "4.) List Rules"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "5.) Tambah Rule (geosite/domain/ip/protocol)"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "6.) Hapus Rule"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "7.) Check Config Routing"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "8.) Back"
+  _menu_row "OUTBOUNDS"
+  _menu_row "1.) List Outbounds"
+  _menu_row "2.) Tambah Outbound"
+  _menu_row "3.) Hapus Outbound"
+  _menu_row "RULES (prioritas atas->bawah)"
+  _menu_row "4.) List Rules"
+  _menu_row "5.) Tambah Rule (geosite/domain/ip/protocol)"
+  _menu_row "6.) Hapus Rule"
+  _menu_row "7.) Check Config Routing"
+  _menu_row "8.) Back"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   echo -ne "${BOLD}Select [1-8]: ${RESET}"
   read -r c
@@ -14607,9 +14625,6 @@ cat > "$ETC/advanced/slowdns.sh" << '__EMBED_EOF__'
 MYTUNNEL_PREFIX="${MYTUNNEL_PREFIX:-}"
 if [ -n "$MYTUNNEL_PREFIX" ]; then BASE="$MYTUNNEL_PREFIX/etc/mytunnel"; else BASE="/etc/mytunnel"; fi
 for f in "$BASE/lib/colors.sh" "$BASE/lib/helpers.sh" "$BASE/lib/advanced_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"; GREY="${GREY:-$'\033[0;37m'}"
 CONF="$BASE/config/slowdns.conf"
 KEYDIR="$BASE/slowdns"
 SERVICE="mytunnel-slowdns"
@@ -15106,17 +15121,17 @@ while true; do
     printf "${BLUE}│${RESET} Tipe : %-49s ${BLUE}│${RESET}\n" "${RTYPE:-TXT} (TXT/NULL/CNAME/NS/MX/SRV)"
     if [ -f "$KEYDIR/server.pub" ]; then printf "${BLUE}│${RESET} Pub  : %-49s ${BLUE}│${RESET}\n" "$(cut -c1-49 "$KEYDIR/server.pub" 2>/dev/null)"; fi
   else
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "Belum terinstall"
+    _menu_row "Belum terinstall"
   fi
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) Install & Setup (NS + keypair + tipe record)"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) Cek Status & Info DNS"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) Aktifkan Service"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "4.) Nonaktifkan Service"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "5.) Ganti Nameserver (NS domain)"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "6.) Ganti Tipe Record (TXT/NULL/CNAME/NS/MX/SRV)"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "7.) Uninstall (kembalikan resolver)"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "8.) Back"
+  _menu_row "1.) Install & Setup (NS + keypair + tipe record)"
+  _menu_row "2.) Cek Status & Info DNS"
+  _menu_row "3.) Aktifkan Service"
+  _menu_row "4.) Nonaktifkan Service"
+  _menu_row "5.) Ganti Nameserver (NS domain)"
+  _menu_row "6.) Ganti Tipe Record (TXT/NULL/CNAME/NS/MX/SRV)"
+  _menu_row "7.) Uninstall (kembalikan resolver)"
+  _menu_row "8.) Back"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   echo -ne "${BOLD}Select [1-8]: ${RESET}"
   read -r c
@@ -15145,8 +15160,6 @@ BASE="${MYTUNNEL_PREFIX:-}"
 if [ -n "$BASE" ]; then ETC="$BASE/etc/mytunnel"; else ETC="/etc/mytunnel"; fi
 PF="$ETC/config/ports.conf"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/advanced_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"; CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"; GREY="${GREY:-$'\033[0;37m'}"
 
 pause(){ echo ""; read -rp " Tekan Enter..." _ 2>/dev/null || true; }
 
@@ -15212,8 +15225,8 @@ show_status(){
   printf "${BLUE}│${RESET} SlowDNS 53,5300 -> 5300    : %-10s              ${BLUE}│${RESET}\n" "$s_slow"
   printf "${BLUE}│${RESET} UDP-Custom 1-65535 exclude : %-10s              ${BLUE}│${RESET}\n" "$s_udp"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "Port dari $PF"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "80/443 exclusive nginx (no mux, tunneling prio)"
+  _menu_row "Port dari $PF"
+  _menu_row "80/443 exclusive nginx (no mux, tunneling prio)"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
 }
 
@@ -15229,23 +15242,23 @@ main(){
     clear 2>/dev/null || true
     show_status
     echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) Install Squid 3128 (secure, localhost only)"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) Uninstall Squid"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) Install UDPGW 7100-7600 (badvpn 127.0.0.1)"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "4.) Uninstall UDPGW"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "5.) Install OHP 9080/9088 (SSH+OVPN)"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "6.) Uninstall OHP"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "7.) Install OpenVPN (1194/25000/442+PAM+zip :81)"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "8.) Uninstall OpenVPN"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "9.) Install SlowDNS 53->5300 (redirect)"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "10.) Uninstall SlowDNS"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "11.) Install UDP-Custom 1-65535 (exclude)"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "12.) Uninstall UDP-Custom"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "13.) Install SEMUA (Squid+UDPGW+OHP+OVPN+SD+UC)"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "14.) Uninstall SEMUA"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "15.) Status detail"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "b.) Back"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "x.) Exit"
+    _menu_row "1.) Install Squid 3128 (secure, localhost only)"
+    _menu_row "2.) Uninstall Squid"
+    _menu_row "3.) Install UDPGW 7100-7600 (badvpn 127.0.0.1)"
+    _menu_row "4.) Uninstall UDPGW"
+    _menu_row "5.) Install OHP 9080/9088 (SSH+OVPN)"
+    _menu_row "6.) Uninstall OHP"
+    _menu_row "7.) Install OpenVPN (1194/25000/442+PAM+zip :81)"
+    _menu_row "8.) Uninstall OpenVPN"
+    _menu_row "9.) Install SlowDNS 53->5300 (redirect)"
+    _menu_row "10.) Uninstall SlowDNS"
+    _menu_row "11.) Install UDP-Custom 1-65535 (exclude)"
+    _menu_row "12.) Uninstall UDP-Custom"
+    _menu_row "13.) Install SEMUA (Squid+UDPGW+OHP+OVPN+SD+UC)"
+    _menu_row "14.) Uninstall SEMUA"
+    _menu_row "15.) Status detail"
+    _menu_row "b.) Back"
+    _menu_row "x.) Exit"
     echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
     echo -ne "${BOLD}Select [1-15,b,x]: ${RESET}"
     read -r c
@@ -15373,8 +15386,6 @@ MYTUNNEL_PREFIX="${MYTUNNEL_PREFIX:-}"
 pause() { echo ""; read -rp " Tekan Enter..." _ 2>/dev/null || true; }
 if [ -n "$MYTUNNEL_PREFIX" ]; then BASE="$MYTUNNEL_PREFIX/etc/mytunnel"; else BASE="/etc/mytunnel"; fi
 for f in "$BASE/lib/colors.sh" "$BASE/lib/helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; GREY="${GREY:-$'\033[0;37m'}"; RESET="${RESET:-$'\033[0m'}"; BOLD="${BOLD:-$'\033[1m'}"
 CONF="$BASE/config/lock_time.conf"
 _get_cur() { local v=15; [ -f "$CONF" ] && . "$CONF" 2>/dev/null || true; v="${LOCK_MIN:-15}"; [[ "$v" =~ ^[0-9]+$ ]] || v=15; echo "$v"; }
 lock_time_menu() {
@@ -15387,11 +15398,11 @@ lock_time_menu() {
     _len=${#_t}; _inner=58; _left=$(( (_inner - _len)/2 )); _right=$(( _inner - _len - _left ))
     printf "${BLUE}│${RESET}%*s${BOLD}%s${RESET}%*s${BLUE}│${RESET}\n" "$_left" "" "$_t" "$_right" ""
     echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) Set Time Banned"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) Back to Menu"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "x.) Exit"
+    _menu_row "1.) Set Time Banned"
+    _menu_row "2.) Back to Menu"
+    _menu_row "x.) Exit"
     echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
-    echo -ne "${BOLD}Select From Options [1-2 or x] : ${RESET}"
+    echo -ne "${VALUE}Select From Options [1-2 or x] : ${RESET}"
     read -r c || break
     case "$c" in
       1)
@@ -15426,9 +15437,6 @@ cat > "$ETC/features/bandwidth.sh" << '__EMBED_EOF__'
 BASE="${MYTUNNEL_PREFIX:-}"
 ETC="${BASE}/etc/mytunnel"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/sysinfo.sh" "$ETC/lib/features_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"
 
 pause() { echo ""; read -rp " Tekan Enter..." _ 2>/dev/null || true; }
 
@@ -15448,11 +15456,11 @@ show_bandwidth() {
     center_in_box "Check Bandwidth"
     echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
     echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) Hari ini"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) Bulan ini"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) 5 menit terakhir (vnstat -5)"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "4.) Live (vnstat -l)"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "5.) Kembali"
+    _menu_row "1.) Hari ini"
+    _menu_row "2.) Bulan ini"
+    _menu_row "3.) 5 menit terakhir (vnstat -5)"
+    _menu_row "4.) Live (vnstat -l)"
+    _menu_row "5.) Kembali"
     echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
     read -rp " Pilih [1-5]: " c 2>/dev/null || c=5
     case "$c" in
@@ -15481,9 +15489,6 @@ CRON_FILE="${BASE}/etc/cron.d/mytunnel-reboot"
 [ -z "$BASE" ] && CRON_FILE="/etc/cron.d/mytunnel-reboot"
 LOG="${BASE}/var/log/mytunnel.log"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/features_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"
 
 pause() { echo ""; read -rp " Tekan Enter..." _ 2>/dev/null || true; }
 
@@ -15541,9 +15546,9 @@ main() {
     echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
     show_schedule
     echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) Set jadwal auto reboot"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) Reboot sekarang"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) Kembali"
+    _menu_row "1.) Set jadwal auto reboot"
+    _menu_row "2.) Reboot sekarang"
+    _menu_row "3.) Kembali"
     echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
     read -rp " Pilih [1-3]: " c 2>/dev/null || c=3
     case "$c" in 1) set_schedule ;; 2) do_reboot_now ;; 3) break ;; *) echo -e "${RED}Tidak valid${RESET}"; sleep 1 ;; esac
@@ -15561,9 +15566,6 @@ cat > "$ETC/features/speedtest.sh" << '__EMBED_EOF__'
 BASE="${MYTUNNEL_PREFIX:-}"
 ETC="${BASE}/etc/mytunnel"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/features_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"
 
 pause() { echo ""; read -rp " Tekan Enter..." _ 2>/dev/null || true; }
 
@@ -15639,9 +15641,6 @@ BASE="${MYTUNNEL_PREFIX:-}"
 ETC="${BASE}/etc/mytunnel"
 LOG="${BASE}/var/log/mytunnel.log"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/features_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"
 
 # Daftar lengkap; sebelumnya hanya 8 entri sehingga 9 layanan inti
 # (zivpn, squid, slowdns, openvpn, ohp, udpgw, udp-custom, fail2ban, bot)
@@ -15662,7 +15661,7 @@ show_all() {
   done
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
   _accts=""; for _p in ssh vmess vless trojan; do _n=$(grep -c . "$ETC/db/$_p.txt" 2>/dev/null || true); [[ "$_n" =~ ^[0-9]+$ ]] || _n=0; [ -n "$_accts" ] && _accts="$_accts "; _accts="$_accts$_p=$_n"; done
-  printf "${BLUE}│${RESET} ${DIM}%-56s${RESET} ${BLUE}│${RESET}\n" "Akun: $_accts"
+  printf "%s│${RESET} ${DIM}%s${RESET}%*s %s│${RESET}\n" "$BLUE" "Akun: $_accts" "$((56-${#_accts}-6))" "" "$BLUE"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
 }
 
@@ -15714,10 +15713,10 @@ main() {
     clear 2>/dev/null || printf "\033c"
     show_all
     echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) Restart yang OFF"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) Start/Stop/Restart satu service"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) Refresh"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "4.) Kembali"
+    _menu_row "1.) Restart yang OFF"
+    _menu_row "2.) Start/Stop/Restart satu service"
+    _menu_row "3.) Refresh"
+    _menu_row "4.) Kembali"
     echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
     read -rp " Pilih [1-4]: " c 2>/dev/null || c=4
     case "$c" in 1) restart_dead; pause ;; 2) manage_one ;; 3) continue ;; 4) break ;; *) echo -e "${RED}Tidak valid${RESET}"; sleep 1;; esac
@@ -15757,9 +15756,6 @@ BASE="${MYTUNNEL_PREFIX:-}"; ETC="${BASE}/etc/mytunnel"; [ -z "$BASE" ] && ETC="
 XRAY_CFG="/usr/local/etc/xray/config.json"
 [ -n "$BASE" ] && [ -f "$BASE/usr/local/etc/xray/config.json" ] && XRAY_CFG="$BASE/usr/local/etc/xray/config.json"
 TAR_ROOT="${BASE:-/}"
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"; GREY="${GREY:-$'\033[0;37m'}"
 
 pause() { [ -n "$MYTUNNEL_PREFIX" ] && return 0; [ ! -t 0 ] && return 0; echo ""; read -rp " Tekan Enter..." _ 2>/dev/null || true; }
 _confirm() { declare -f fh_need_confirm >/dev/null 2>&1 && fh_need_confirm "$1" || { local a; read -rp "$1 [y/N]: " a; [[ "$a" =~ ^[yY]$ ]]; }; }
@@ -16125,10 +16121,10 @@ _restore_from_json() { # $1=file json
   if [ -z "$BASE" ]; then _do_restart; fi
   echo -e "${GREEN}Restore akun dari JSON selesai.${RESET}"
   echo -e "${BLUE}┌─ Ringkasan JSON ─────────────────────────────────────────┐${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "SSH    : $(_count_db "$ETC/db/ssh.txt") akun (${RESTORE_SUM_SSH_OK:-0} dibuat, ${RESTORE_SUM_SSH_SKIP:-0} skip, ${RESTORE_SUM_SSH_FAIL:-0} gagal)"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "VMess  : $(_count_db "$ETC/db/vmess.txt") akun"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "VLess  : $(_count_db "$ETC/db/vless.txt") akun"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "Trojan : $(_count_db "$ETC/db/trojan.txt") akun"
+  _menu_row "SSH    : $(_count_db "$ETC/db/ssh.txt") akun (${RESTORE_SUM_SSH_OK:-0} dibuat, ${RESTORE_SUM_SSH_SKIP:-0} skip, ${RESTORE_SUM_SSH_FAIL:-0} gagal)"
+  _menu_row "VMess  : $(_count_db "$ETC/db/vmess.txt") akun"
+  _menu_row "VLess  : $(_count_db "$ETC/db/vless.txt") akun"
+  _menu_row "Trojan : $(_count_db "$ETC/db/trojan.txt") akun"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   [ -z "$BASE" ] && _show_status
   declare -f fh_log >/dev/null 2>&1 && fh_log "restore json $(basename "$f")" || true
@@ -16142,9 +16138,9 @@ _restore_json_menu() {
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
   center_in_box "Restore Akun dari JSON" 2>/dev/null || true
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) File JSON lokal"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) URL JSON"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) Ambil JSON terakhir dari bot Telegram"
+  _menu_row "1.) File JSON lokal"
+  _menu_row "2.) URL JSON"
+  _menu_row "3.) Ambil JSON terakhir dari bot Telegram"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   local c inp
   read -rp " Pilih [1-3]: " c 2>/dev/null || return
@@ -16314,7 +16310,7 @@ do_list_backup() {
   center_in_box "Daftar Backup" 2>/dev/null || true
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
   if [ ! -d "$REAL_BACKUP_DIR" ] || [ -z "$files" ]; then
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "(belum ada backup)"
+    _menu_row "(belum ada backup)"
   else
     printf '%s\n' "$files" | head -n 20 | while read -r f; do
       local sz; sz=$(du -h "$f" 2>/dev/null | awk '{print $1}')
@@ -16592,10 +16588,10 @@ _restore_apply() { # $1=arsip
   fi
   echo -e "${GREEN}Restore selesai: $(basename "$target")${RESET}"
   echo -e "${BLUE}┌─ Ringkasan ──────────────────────────────────────────────┐${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "SSH    : $ssh_n akun (akun sistem diselaraskan; lihat blok [restore]/[ssh] di atas)"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "VMess  : $vm_n akun"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "VLess  : $vl_n akun"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "Trojan : $tr_n akun"
+  _menu_row "SSH    : $ssh_n akun (akun sistem diselaraskan; lihat blok [restore]/[ssh] di atas)"
+  _menu_row "VMess  : $vm_n akun"
+  _menu_row "VLess  : $vl_n akun"
+  _menu_row "Trojan : $tr_n akun"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   [ -z "$BASE" ] && _show_status
   declare -f fh_log >/dev/null 2>&1 && fh_log "restore $(basename "$target")" || true
@@ -16684,11 +16680,11 @@ main() {
     echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
     do_list_backup
     echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) Backup sekarang (zip + JSON + kirim bot)"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) Restore dari backup lokal"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) Restore dari URL"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "4.) Restore akun dari JSON"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "5.) Kembali"
+    _menu_row "1.) Backup sekarang (zip + JSON + kirim bot)"
+    _menu_row "2.) Restore dari backup lokal"
+    _menu_row "3.) Restore dari URL"
+    _menu_row "4.) Restore akun dari JSON"
+    _menu_row "5.) Kembali"
     echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
     read -rp " Pilih [1-5]: " c 2>/dev/null || c=5
     case "$c" in
@@ -16714,9 +16710,6 @@ ETC="${BASE}/etc/mytunnel"
 LOG="${BASE}/var/log/mytunnel.log"
 DOMAIN_FILE="$ETC/config/domain.txt"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/features_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"
 
 pause() { echo ""; read -rp " Tekan Enter..." _ 2>/dev/null || true; }
 
@@ -16904,9 +16897,6 @@ LOG="${BASE}/var/log/mytunnel.log"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/features_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
 # banner guard
 [ -f "$ETC/lib/banner_guard.sh" ] && . "$ETC/lib/banner_guard.sh" 2>/dev/null || true
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"
 
 pause() { echo ""; read -rp " Tekan Enter..." _ 2>/dev/null || true; }
 
@@ -17069,10 +17059,10 @@ main() {
     echo -e " Banner: ${CYAN}$(cat "$BANNER_FILE" 2>/dev/null | head -n 1 | cut -c1-50)... (${bsize}b)${RESET}"
     echo -e " Response: ${CYAN}$([ -f "$resp_file" ] && echo "${rsize}b custom" || echo "default")${RESET}"
     echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) Edit Banner SSH"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) Edit Response Web (HTML custom)"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) Jadikan banner permanen (chattr +i)"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "4.) Kembali"
+    _menu_row "1.) Edit Banner SSH"
+    _menu_row "2.) Edit Response Web (HTML custom)"
+    _menu_row "3.) Jadikan banner permanen (chattr +i)"
+    _menu_row "4.) Kembali"
     echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
     read -rp " Pilih [1-4]: " c 2>/dev/null || c=4
     case "$c" in 1) edit_banner ;; 2) edit_response ;; 3) if command -v bg_enforce >/dev/null 2>&1; then bg_enforce 2>/dev/null; echo -e "${GREEN}Status: $(bg_status 2>/dev/null)${RESET}"; pause; else echo -e "${YELLOW}banner_guard tidak tersedia${RESET}"; pause; fi ;; 4) break ;; *) echo -e "${RED}Tidak valid${RESET}"; sleep 1;; esac
@@ -17095,9 +17085,6 @@ SSHD_CFG="${BASE}/etc/ssh/sshd_config"
 SSHD_D="${BASE}/etc/ssh/sshd_config.d"
 [ -z "$BASE" ] && SSHD_D="/etc/ssh/sshd_config.d"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/features_helpers.sh" "$ETC/lib/banner_guard.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"
 
 pause() { echo ""; read -rp " Tekan Enter..." _ 2>/dev/null || true; }
 
@@ -17403,16 +17390,16 @@ main() {
     clear 2>/dev/null || printf "\033c"
     show_status
     echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) Aktifkan SYN protection (sysctl+UFW)"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) Setup fail2ban sshd"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) Hardening SSH (root key-only, no password)"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "4.) Revert hardening SSH"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "5.) Jadikan banner permanen"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "6.) Buka lock banner"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "7.) Pasang cron banner_guard (*/5)"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "8.) Auto security update (unattended-upgrades)"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "9.) Terapkan semua (hati-hati, tanpa SSH harden)"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "10.) Kembali"
+    _menu_row "1.) Aktifkan SYN protection (sysctl+UFW)"
+    _menu_row "2.) Setup fail2ban sshd"
+    _menu_row "3.) Hardening SSH (root key-only, no password)"
+    _menu_row "4.) Revert hardening SSH"
+    _menu_row "5.) Jadikan banner permanen"
+    _menu_row "6.) Buka lock banner"
+    _menu_row "7.) Pasang cron banner_guard (*/5)"
+    _menu_row "8.) Auto security update (unattended-upgrades)"
+    _menu_row "9.) Terapkan semua (hati-hati, tanpa SSH harden)"
+    _menu_row "10.) Kembali"
     echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
     read -rp " Pilih [1-10]: " c 2>/dev/null || c=10
     case "$c" in
@@ -17446,9 +17433,6 @@ REPO_FILE="$ETC/config/repo.txt"
 VERSION_FILE="$ETC/config/version.txt"
 LOG="${BASE}/var/log/mytunnel.log"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/features_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"
 
 pause() { echo ""; read -rp " Tekan Enter..." _ 2>/dev/null || true; }
 
@@ -17573,9 +17557,9 @@ main() {
     echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
     echo -e " Lokal: $(cat "$VERSION_FILE" 2>/dev/null | head -1 || echo v0.0.0)  Repo: $(cat "$REPO_FILE" 2>/dev/null | head -1 || echo default)"
     echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1.) Cek & update sekarang"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "2.) Atur URL repo"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3.) Kembali"
+    _menu_row "1.) Cek & update sekarang"
+    _menu_row "2.) Atur URL repo"
+    _menu_row "3.) Kembali"
     echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
     read -rp " Pilih [1-3]: " c 2>/dev/null || c=3
     case "$c" in 1) check_update ;; 2) set_repo ;; 3) break ;; *) echo -e "${RED}Tidak valid${RESET}"; sleep 1;; esac
@@ -17592,9 +17576,6 @@ cat > "$ETC/features/sysinfo_page.sh" << '__EMBED_EOF__'
 BASE="${MYTUNNEL_PREFIX:-}"
 ETC="${BASE}/etc/mytunnel"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/sysinfo.sh" "$ETC/lib/features_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"
 
 pause() { echo ""; read -rp " Tekan Enter..." _ 2>/dev/null || true; }
 
@@ -17631,7 +17612,7 @@ show() {
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
   center_in_box "Ports (ss -tlnp)" "$DIM"
   ss -tlnp 2>/dev/null | head -n 15 | tail -n 10 | while read -r line; do
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "$(echo "$line" | cut -c1-56)"
+    _menu_row "$(echo "$line" | cut -c1-56)"
   done
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   pause
@@ -17650,9 +17631,6 @@ ETC="${BASE}/etc/mytunnel"
 VER_FILE="$ETC/config/dropbear_versions.txt"
 LOG="${BASE}/var/log/mytunnel.log"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/features_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"
 
 # CFLAGS wajib: GCC 10-14 (Ubuntu 22.04/24.04, Debian 11/12/13) memakai default
 # -fno-common dan strict C99 sehingga Dropbear lama gagal link / penuh warning.
@@ -17844,7 +17822,7 @@ main() {
     i=$((i+1))
     local mark=""
     [ "$v" = "$curver" ] && mark="  <- aktif"
-    printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" " $i.) $(_label_of "$v")$mark"
+    _menu_row " $i.) $(_label_of "$v")$mark"
   done < "$VER_FILE" 2>/dev/null
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   echo -e " Versi sekarang: ${CYAN}$cur${RESET}"
@@ -17929,9 +17907,6 @@ for f in "$ETC_BASE/lib/colors.sh" "$ETC_BASE/lib/helpers.sh" "$ETC_BASE/lib/sys
 done
 
 # fallback colors jika belum ada
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; GREY="${GREY:-$'\033[0;37m'}"
-RESET="${RESET:-$'\033[0m'}"; BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"
 
 # helpers fallback jika sysinfo belum ada
 command -v get_os >/dev/null 2>&1 || get_os(){ . /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-$ID $VERSION_ID}"; }
@@ -18009,6 +17984,17 @@ render_login_dashboard(){
     _box_top(){ printf "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}\n"; }
     _box_mid(){ printf "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}\n"; }
     _box_bottom(){ printf "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}\n"; }
+    _box_val(){
+      local v="${1:-}" w="${2:-42}" p
+      [ "${#v}" -gt "$w" ] && v="${v:0:$w}"
+      p=$(( w - ${#v} )); [ "$p" -lt 0 ] && p=0
+      printf '%s%s%s%*s' "$VALUE" "$v" "$RESET" "$p" ""
+    }
+    _box_row(){
+      local label="${1:-}" value="${2:-}"
+      printf "%s│${RESET} ${CYAN}%-11s${RESET} : %s %s│${RESET}\n" \
+        "$BLUE" "$label" "$(_box_val "$value")" "$BLUE"
+    }
     center_in_box(){
       local t="${1:-}" c="${2:-${BOLD}}" n p l r
       n=${#t}; [ "$n" -gt 58 ] && { t="${t:0:58}"; n=58; }
@@ -18023,21 +18009,22 @@ render_login_dashboard(){
 
   # 1) judul brand
   _box_top
-  center_in_box "$brand" "$BOLD"
+  center_in_box "$brand" "$BRAND"
   _box_bottom
 
   # 1b) status bar CPU/RAM/SSD dihapus dari dashboard login (permintaan pemilik).
 
-  # 2) info sistem
+  # 2) info sistem (label=LABEL/cyan, nilai=VALUE/green; _box_row hitung padding
+  # dari teks polos supaya garis kotak tetap rata walau nilainya berwarna)
   _box_top
-  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %-42s %s│${RESET}\n" "$BLUE" "OS"      "$(_tr "$os")"      "$BLUE"
-  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %-16s ${CYAN}%-6s${RESET} : %-16s %s│${RESET}\n" \
-    "$BLUE" "RAM" "$(_tr "$ram")" "SWAP" "$(_tr "$swap")" "$BLUE"
-  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %-42s %s│${RESET}\n" "$BLUE" "CITY"    "$(_tr "$city")"    "$BLUE"
-  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %-42s %s│${RESET}\n" "$BLUE" "ISP"     "$(_tr "$isp")"     "$BLUE"
-  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %-42s %s│${RESET}\n" "$BLUE" "IP"      "$(_tr "$ip")"      "$BLUE"
-  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %-42s %s│${RESET}\n" "$BLUE" "DOMAIN"  "$(_tr "$domain")"  "$BLUE"
-  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %-42s %s│${RESET}\n" "$BLUE" "UPTIME"  "$(_tr "$uptime")"  "$BLUE"
+  _box_row "OS"      "$os"
+  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %s ${CYAN}%-6s${RESET} : %s %s│${RESET}\n" \
+    "$BLUE" "RAM" "$(_box_val "$ram" 16)" "SWAP" "$(_box_val "$swap" 16)" "$BLUE"
+  _box_row "CITY"    "$city"
+  _box_row "ISP"     "$isp"
+  _box_row "IP"      "$ip"
+  _box_row "DOMAIN"  "$domain"
+  _box_row "UPTIME"  "$uptime"
 
   # 3) blok trafik (MONTH/RX/TX/DAY/TRAFFIC) dihapus dari dashboard login.
 
@@ -18054,19 +18041,20 @@ render_login_dashboard(){
 
   # 5) jumlah akun
   _box_top
-  center_in_box "LIST ACCOUNTS" "$BOLD"
+  center_in_box "LIST ACCOUNTS" "$LABEL"
   _box_mid
-  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %-3s ${DIM}%-38s${RESET} %s│${RESET}\n" "$BLUE" "SSH/OVPN" "$c_ssh"    "ACCOUNT" "$BLUE"
-  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %-3s ${DIM}%-38s${RESET} %s│${RESET}\n" "$BLUE" "VMESS"    "$c_vmess"  "ACCOUNT" "$BLUE"
-  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %-3s ${DIM}%-38s${RESET} %s│${RESET}\n" "$BLUE" "VLESS"    "$c_vless"  "ACCOUNT" "$BLUE"
-  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %-3s ${DIM}%-38s${RESET} %s│${RESET}\n" "$BLUE" "TROJAN"   "$c_trojan" "ACCOUNT" "$BLUE"
+  # angka akun = VALUE(green); keterangan ACCOUNT = LABEL(cyan) dgn padding manual
+  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %s ${CYAN}%-38s${RESET} %s│${RESET}\n" "$BLUE" "SSH/OVPN" "$(_box_val "$c_ssh" 3)" "ACCOUNT" "$BLUE"
+  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %s ${CYAN}%-38s${RESET} %s│${RESET}\n" "$BLUE" "VMESS"    "$(_box_val "$c_vmess" 3)" "ACCOUNT" "$BLUE"
+  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %s ${CYAN}%-38s${RESET} %s│${RESET}\n" "$BLUE" "VLESS"    "$(_box_val "$c_vless" 3)" "ACCOUNT" "$BLUE"
+  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %s ${CYAN}%-38s${RESET} %s│${RESET}\n" "$BLUE" "TROJAN"   "$(_box_val "$c_trojan" 3)" "ACCOUNT" "$BLUE"
   _box_bottom
 
   # 6) versi
   _box_top
-  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %-42s %s│${RESET}\n" "$BLUE" "Version"     "$(_tr "$version")" "$BLUE"
-  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %-42s %s│${RESET}\n" "$BLUE" "Client Name" "$(_tr "$client")"  "$BLUE"
-  printf "%s│${RESET} ${CYAN}%-11s${RESET} : %-42s %s│${RESET}\n" "$BLUE" "Expiry In"   "$(_tr "$expiry")"  "$BLUE"
+  _box_row "Version"     "$version"
+  _box_row "Client Name" "$client"
+  _box_row "Expiry In"   "$expiry"
   _box_bottom
 
   # 7) hint + update, juga di dalam kotak
@@ -18140,7 +18128,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v2026.12.22h"
+_mt_version="v2026.12.23"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
@@ -18883,9 +18871,6 @@ XRAY_CFG="${BASE}/usr/local/etc/xray/config.json"
 [ -z "$BASE" ] && XRAY_CFG="/usr/local/etc/xray/config.json"
 DB_SSH="$ETC/db/ssh.txt"
 for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
-RED="${RED:-$'\033[0;31m'}"; GREEN="${GREEN:-$'\033[0;32m'}"; YELLOW="${YELLOW:-$'\033[1;33m'}"
-CYAN="${CYAN:-$'\033[0;36m'}"; BLUE="${BLUE:-$'\033[0;34m'}"; RESET="${RESET:-$'\033[0m'}"
-BOLD="${BOLD:-$'\033[1m'}"; DIM="${DIM:-$'\033[2m'}"; GREY="${GREY:-$'\033[0;37m'}"
 
 pause2() { [ -n "$MYTUNNEL_PREFIX" ] && return 0; [ ! -t 0 ] && return 0; echo ""; read -rp " Tekan Enter..." _ 2>/dev/null || true; }
 need_confirm() {
@@ -18976,11 +18961,11 @@ fix_menu() {
   if [ -n "$MYTUNNEL_PREFIX" ] || [ ! -t 0 ]; then return 0; fi
   echo ""
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "Perbaikan (pilih angka, kosongkan lewati)"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "1) Hapus akun kadaluarsa dari db+Xray+system"
+  _menu_row "Perbaikan (pilih angka, kosongkan lewati)"
+  _menu_row "1) Hapus akun kadaluarsa dari db+Xray+system"
   echo -e "${BLUE}│${RESET} 2) Hapus orphan Xray (ada di Xray tapi tidak di db)${BLUE}│${RESET}"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "3) Buat ulang user sistem yang hilang (dari db)"
-  printf "${BLUE}│${RESET} %-56s ${BLUE}│${RESET}\n" "4) Kembali"
+  _menu_row "3) Buat ulang user sistem yang hilang (dari db)"
+  _menu_row "4) Kembali"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   local c; read -rp " Pilih [1-4]: " c 2>/dev/null || c=4
   case "$c" in
@@ -19050,8 +19035,12 @@ cat > "$ETC/uninstall.sh" << '__EMBED_EOF__'
 # Hapus layanan, cron, config, kembalikan resolver/sshd/UFW seperti semula
 # Konfirmasi + opsi backup dulu. Idempotent, aman diulang.
 set -e
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; CYAN='\033[0;36m'; BLUE='\033[0;34m'; RESET='\033[0m'
-BOLD='\033[1m'; DIM='\033[2m'
+# Palet truecolor (sama dengan lib/colors.sh). $'...' wajib: dengan '...' isinya
+# backslash LITERAL sehingga warna tidak aktif dan teks "\033[..m" ikut tercetak.
+BORDER=$'\033[38;2;64;196;255m'; BRAND=$'\033[38;2;255;128;171m'
+LABEL=$'\033[38;2;0;229;255m'; VALUE=$'\033[38;2;178;255;89m'
+RED=$'\033[38;2;255;82;82m'; RESET=$'\033[0m'; BOLD=$'\033[1m'; DIM=$'\033[2m'
+BLUE="$BORDER"; CYAN="$LABEL"; GREEN="$VALUE"; YELLOW="$RED"; WHITE="$VALUE"; GREY="$LABEL"; MAGENTA="$BRAND"
 BASE="${MYTUNNEL_PREFIX:-}"
 ETC="${BASE}/etc/mytunnel"
 LOG="${BASE}/var/log/mytunnel.log"
@@ -19300,8 +19289,9 @@ set -uo pipefail
 QUIET=0
 [ "${1:-}" = "--quiet" ] && QUIET=1
 
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
-CYAN='\033[0;36m'; RESET='\033[0m'
+BORDER=$'\033[38;2;64;196;255m'; LABEL=$'\033[38;2;0;229;255m'
+VALUE=$'\033[38;2;178;255;89m'; RED=$'\033[38;2;255;82;82m'; RESET=$'\033[0m'
+BLUE="$BORDER"; CYAN="$LABEL"; GREEN="$VALUE"; YELLOW="$RED"
 PASS=0; FAIL=0; FAILED_ITEMS=(); FIXES=()
 
 _r() { [ "$QUIET" = "1" ] || printf '  %b\n' "$1"; }
@@ -19578,7 +19568,10 @@ DO_ROLLBACK=0
 CHANGED=0
 BACKED_UP=()
 
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; CYAN='\033[0;36m'; DIM='\033[2m'; RESET='\033[0m'
+BORDER=$'\033[38;2;64;196;255m'; LABEL=$'\033[38;2;0;229;255m'
+VALUE=$'\033[38;2;178;255;89m'; RED=$'\033[38;2;255;82;82m'
+RESET=$'\033[0m'; DIM=$'\033[2m'
+BLUE="$BORDER"; CYAN="$LABEL"; GREEN="$VALUE"; YELLOW="$RED"
 
 say()  { echo -e "$*"; }
 ok()   { echo -e "${GREEN}✓${RESET} $*"; }

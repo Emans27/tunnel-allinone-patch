@@ -1,3 +1,33 @@
+## v2026.12.23 — palet warna truecolor (hanya tampilan, logika tidak berubah)
+
+Palet ANSI 24-bit baru, didefinisikan di SATU tempat lalu dipakai semua skrip:
+
+| peran | hex | variabel |
+|---|---|---|
+| garis kotak | `#40C4FF` | `BORDER` |
+| judul brand | `#FF80AB` | `BRAND` |
+| label field & nama menu | `#00E5FF` | `LABEL` |
+| nilai/data, status ON, prompt | `#B2FF59` | `VALUE` |
+| nomor menu, status OFF, error, EXIT | `#FF5252` | `RED` |
+
+- `lib/colors.sh` jadi sumber tunggal; nama lama (BLUE/CYAN/GREEN/YELLOW/
+  WHITE/GREY/MAGENTA) dipertahankan sebagai alias sehingga skrip tidak perlu
+  diubah logikanya. `lib/helpers.sh` memuat fallback palet yang sama.
+- `install.sh`, `uninstall.sh`, `verify.sh`, `configure-final-443.sh`, dan
+  `login-report/lib/common.sh` memakai palet identik. Kode 8/16-warna
+  (`\033[0;3xm`) dihapus seluruhnya; sisa literal single-quote `'\033[..m'`
+  (yang mencetak teks backslash, bukan warna) ikut diganti `$'...'`.
+- **Garis kotak tetap rata**: `% -Ns` menghitung byte kode warna, jadi padding
+  kini dihitung manual dari panjang teks polos (`_vis_len`, `_box_val`,
+  `_menu_row`, `_menu_cell`). Terverifikasi: semua baris kotak 60 kolom,
+  teks tidak berubah dibanding versi sebelumnya.
+- Nomor menu merah + nama menu cyan berlaku di semua submenu (SSH/VMESS/VLESS/
+  TROJAN/FEATURES/ADVANCED/BOT/doctor/advanced/*/features/*) karena semuanya
+  memakai `_menu_row`.
+- Pesan Telegram & file config TIDAK berwarna: `lib/notify.sh`,
+  `bot/handlers.sh`, `cron/bot_notify.sh`, dan `print_ssh_account_info` tidak
+  memakai variabel warna (diverifikasi: output 0 byte ESC, config/db bersih).
+
 ## v2026.12.22h — dashboard login tanpa bar CPU/RAM/SSD
 
 Kotak status bar (CPU/RAM/SSD + `sleep 0.5` untuk sampling CPU) dihapus dari
