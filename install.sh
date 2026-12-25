@@ -12843,9 +12843,8 @@ lr_xray_block(){
     # IP online: Stats API (statsonlineiplist) dulu, fallback ekor access.log
     ips=$(lr_online_cnt "${fullof[$e]:-$e}")
     [ "${ips:-0}" -eq 0 ] && ips=1
-    # satu baris: "<nama> <pakai> <n>IP | <port klien>"; inbound loopback
-    # (10002 dsb) dilayani nginx TLS 443, jadi yang ditampilkan 443.
-    port=$(lr_public_port "${tag:-}")
+    # satu baris: "<nama> <pakai> <n>IP | <port inbound>"
+    port=$(lr_inbound_port "${tag:-}"); [ -n "$port" ] && [ "$port" != "null" ] || port=443
     body+="$(lr_esc "$disp") ${usage} ${ips}IP | ${port}"$'\n'
     total=$((total+1))
   done <<< "$sorted"
@@ -12866,22 +12865,6 @@ lr_extra_info(){
     esac
   done
   [ "${#parts[@]}" -gt 0 ] && echo "${parts[*]}"
-}
-
-# Port yang dipakai klien. Inbound yang listen di loopback ada di belakang
-# nginx stream 443 (ssl_preread) -> tampilkan TLS_PORT, bukan 10002 internal.
-lr_public_port(){
-  local tag="${1:-}" listen port tls
-  [ -n "$tag" ] || { echo 443; return; }
-  listen=$(jq -r --arg t "$tag" '.inbounds[]? | select(.tag==$t) | .listen // ""' "$XRAY_CONFIG" 2>/dev/null | head -1)
-  case "$listen" in
-    127.*|::1|localhost)
-      tls=$(awk -F= '/^TLS_PORT=/{gsub(/[^0-9]/,"",$2); print $2}' /etc/mytunnel/config/ports.conf 2>/dev/null | head -1)
-      echo "${tls:-443}"; return ;;
-  esac
-  port=$(lr_inbound_port "$tag")
-  [ -n "$port" ] && [ "$port" != "null" ] || port=443
-  echo "$port"
 }
 
 lr_inbound_port(){
@@ -13026,9 +13009,7 @@ lr_build_messages(){
       *)   block=$(lr_xray_block "$spec") ;;
     esac
     [ -z "$block" ] && continue
-    out=""
-    if [ "$first" = "1" ]; then out+="$header"$'\n'; first=0; fi
-    out+="$block"
+    out="$header"$'\n'"$block"
     eval "$__out+=(\"\$out\")"
   done
 }
@@ -13071,9 +13052,7 @@ lr_build_expired_messages(){
   for spec in "${specs[@]}"; do
     block=$(lr_expired_block "$spec")
     [ -z "$block" ] && continue
-    out=""
-    if [ "$first" = "1" ]; then out+="$header"$'\n'; first=0; fi
-    out+="$block"
+    out="$header"$'\n'"$block"
     eval "$__out+=(\"\$out\")"
   done
 }
@@ -18440,7 +18419,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v2026.12.23n"
+_mt_version="v2026.12.23o"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')

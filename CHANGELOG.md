@@ -1,3 +1,11 @@
+## v2026.12.23o — header DOMAIN/ISP di tiap pesan; port kembali 10002
+
+- `lr_build_messages` / `lr_build_expired_messages`: header `DOMAIN`/`ISP`
+  ditempel di SETIAP pesan protokol (sebelumnya cuma pesan pertama, jadi
+  pesan VLESS/VMESS berikutnya tampak tanpa header).
+- Kolom port kembali ke port inbound Xray (`| 10002`), bukan 443.
+  `lr_public_port` dihapus.
+
 ## v2026.12.23n — port di laporan = port klien (443), bukan port inbound internal
 
 Baris laporan Xray menampilkan `| 10002` (port inbound loopback), padahal
