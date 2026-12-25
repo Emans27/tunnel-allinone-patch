@@ -3652,7 +3652,6 @@ show_sysinfo() {
   _box_row "MONTH"   "$(printf '%s  %s' "$month_val" "$_mtag")"
   _box_row "RX"      "$m_rx"
   _box_row "TX"      "$m_tx"
-  _box_mid
   _box_row "DAY"     "$(printf '%s  %s' "$day_val" "$_dtag")"
   _box_row "RX"      "$d_rx"
   _box_row "TX"      "$d_tx"
