@@ -3543,10 +3543,8 @@ else
   command -v bg_set_brand >/dev/null 2>&1 || bg_set_brand() { bg_set "$@"; }
 fi
 
-# ── live resource bars: CPU / RAM / DISK ────────────────────────────────────
-# Bar 20 karakter, gradasi hijau -> kuning -> merah (ANSI truecolor 24-bit).
-# Warna mengikuti persentase: 0% #00E500 (hijau) -> 50% #FFE500 (kuning)
-# -> 100% #FF0000 (merah).
+# ── live CPU bar (RAM/SWAP tetap statis seperti semula) ─────────────────────
+# Bar 20 karakter, gradasi hijau -> kuning -> merah (ANSI truecolor).
 _live_color() { # $1=pct
   local p="${1:-0}" r g
   case "$p" in ''|*[!0-9]*) p=0;; esac
@@ -3569,14 +3567,14 @@ _live_bar() { # $1=pct -> 20 sel (isi █ berwarna + sisa ░)
   printf '%s%s\033[0m%s' "$(_live_color "$p")" "$fill" "$rest"
 }
 
-# satu baris kotak (60 kolom): │ label(11) : bar(20) pct(4) extra(pad) │
-_live_frame() { # $1=label $2=pct $3=extra
-  local pct="${2:-0}" extra="${3:-}" pad p3
+# satu baris kotak (60 kolom): │ label(11) : bar(20) pct(4) + 17 pad │
+_live_cpu_row() { # $1=pct
+  local pct="${1:-0}" p3 body
   case "$pct" in ''|*[!0-9]*) pct=0;; esac
   printf -v p3 '%3d%%' "$pct"
-  pad=$(( 16 - ${#extra} )); [ "$pad" -lt 0 ] && { pad=0; extra="${extra:0:16}"; }
-  printf '%s│%s %s%-11s%s : %s %s %s%*s %s│%s\n' \
-    "$BLUE" "$RESET" "$CYAN" "$1" "$RESET" "$(_live_bar "$pct")" "$p3" "$extra" "$pad" "" "$BLUE" "$RESET"
+  body=$(_live_bar "$pct")
+  printf '%s│%s %s%-11s%s : %s %s%17s %s│%s\n' \
+    "$BLUE" "$RESET" "$CYAN" "CPU" "$RESET" "$body" "$p3" "" "$BLUE" "$RESET"
 }
 
 _live_cpu_snap() { awk '/^cpu /{t=0; for(i=2;i<=NF;i++) t+=$i; print t, $5+$6}' /proc/stat 2>/dev/null; }
@@ -3589,27 +3587,17 @@ _live_cpu_pct() {
   [ "$dt" -le 0 ] && { echo 0; return; }
   echo $(( 100 * (dt - di) / dt ))
 }
-_live_ram() { # -> "pct usedM/totalM"
-  free -m 2>/dev/null | awk '/^Mem:/{printf "%d %dM/%dM", ($3*100)/$2+0.5, $3, $2}'
-}
-_live_disk() { # -> "pct usedG/totalG" (root fs, sama dengan df -h /)
-  df -P -k / 2>/dev/null | awk 'NR==2{printf "%d %.0fG/%.0fG", ($3*100)/$2+0.5, $3*1024/1073741824, $2*1024/1073741824}'
-}
 
-# Pembaruan berkala tiap 1 detik: simpan posisi kursor, naik ke baris bar,
-# gambar ulang barisnya, kembalikan kursor ke prompt. Tanpa clear layar.
-# $1..$3 = offset baris CPU/RAM/DISK dihitung dari baris prompt. Kill = stop.
+# Refresh 1 detik: simpan posisi kursor, naik ke baris CPU, gambar ulang,
+# kembalikan kursor ke prompt. Tanpa clear layar. Kill = stop.
+# $1 = offset baris CPU dihitung dari baris prompt.
 _live_loop() {
-  local off_cpu="$1" off_ram="$2" off_disk="$3" snap ct ci ct2 ci2 pct val pctv extra
+  local off="$1" snap ct ci pct
   snap=$(_live_cpu_snap); ct=${snap%% *}; ci=${snap##* }
   while :; do
     sleep 1
-    pct=$(_live_cpu_pct "$ct" "$ci"); ct=$(_live_cpu_snap); ci=${ct##* }; ct=${ct%% *}
-    printf '\0337\033[%dA\r%s\0338' "$off_cpu"  "$(_live_frame "CPU"  "$pct" "")"
-    pctv=$(_live_ram);  pct=${pctv%% *}; extra=${pctv#* }
-    printf '\0337\033[%dA\r%s\0338' "$off_ram"  "$(_live_frame "RAM"  "$pct" "$extra")"
-    pctv=$(_live_disk); pct=${pctv%% *}; extra=${pctv#* }
-    printf '\0337\033[%dA\r%s\0338' "$off_disk" "$(_live_frame "DISK" "$pct" "$extra")"
+    pct=$(_live_cpu_pct "$ct" "$ci"); snap=$(_live_cpu_snap); ci=${snap##* }; ct=${snap%% *}
+    printf '\0337\033[%dA\r%s\0338' "$off" "$(_live_cpu_row "$pct")"
   done
 }
 
@@ -3644,15 +3632,13 @@ show_sysinfo() {
   day_val=$(get_traffic_day 2>/dev/null || echo "-")
   _box_top
   _box_row "OS"      "$os"
-  # CPU/RAM/DISK live menggantikan baris RAM+SWAP statis.
-  local _snap _p _cv _rp _rx _dp _dx
+  # CPU live (bar). RAM/SWAP tetap statis seperti semula.
+  local _snap _p
   _snap=$(_live_cpu_snap); sleep 0.2 2>/dev/null || true
   _p=$(_live_cpu_pct "${_snap%% *}" "${_snap##* }")
-  _cv=$(_live_ram);  _rp=${_cv%% *}; _rx=${_cv#* }
-  _cv=$(_live_disk); _dp=${_cv%% *}; _dx=${_cv#* }
-  _live_frame "CPU"  "${_p:-0}" ""
-  _live_frame "RAM"  "${_rp:-0}" "$_rx"
-  _live_frame "DISK" "${_dp:-0}" "$_dx"
+  _live_cpu_row "${_p:-0}"
+  _box_row "RAM"     "$ram"
+  _box_row "SWAP"    "$swap"
   _box_row "CITY"    "$city"
   _box_row "ISP"     "$isp"
   _box_row "IP"      "$ip"
@@ -3825,8 +3811,8 @@ dispatch() {
 }
 
 while true; do
-  # Render ke buffer dulu: isi & warna sama, tapi posisi baris bar bisa dihitung
-  # tepat untuk kursor-up ANSI (layar pendek/tergulung tetap aman).
+  # Render ke buffer dulu: isi & warna sama, tapi posisi baris CPU bisa
+  # dihitung tepat untuk kursor-up ANSI (layar pendek/tergulung tetap aman).
   _frame=$(
     show_header
     show_sysinfo
@@ -3838,17 +3824,13 @@ while true; do
   printf '%s' "$_frame"
   _plain=$(printf '%s\n' "$_frame" | sed 's/\x1b\[[0-9;]*m//g')
   _ln_cpu=$(printf '%s\n' "$_plain" | grep -a -n '^│ CPU ' | head -1 | cut -d: -f1)
-  _ln_ram=$(printf '%s\n' "$_plain" | grep -a -n '^│ RAM ' | head -1 | cut -d: -f1)
-  _ln_dsk=$(printf '%s\n' "$_plain" | grep -a -n '^│ DISK ' | head -1 | cut -d: -f1)
   _ln_tot=$(printf '%s\n' "$_frame" | wc -l)
   _off_cpu=$(( _ln_tot - ${_ln_cpu:-1} )); [ "$_off_cpu" -lt 0 ] && _off_cpu=0
-  _off_ram=$(( _ln_tot - ${_ln_ram:-1} )); [ "$_off_ram" -lt 0 ] && _off_ram=0
-  _off_dsk=$(( _ln_tot - ${_ln_dsk:-1} )); [ "$_off_dsk" -lt 0 ] && _off_dsk=0
   _live_pid=""
-  # layar terlalu pendek -> baris bar di atas scrollback, jangan digambar (rusak)
+  # layar terlalu pendek -> baris CPU di scrollback, jangan digambar (rusak)
   _rows=$(tput lines 2>/dev/null || echo 24)
-  if [ "$_off_cpu" -lt $(( _rows - 1 )) ] && [ "$_off_ram" -lt $(( _rows - 1 )) ]      && [ "$_off_dsk" -lt $(( _rows - 1 )) ]; then
-    _live_loop "$_off_cpu" "$_off_ram" "$_off_dsk" &
+  if [ "$_off_cpu" -lt $(( _rows - 1 )) ]; then
+    _live_loop "$_off_cpu" &
     _live_pid=$!
   fi
   read -r choice || { [ -n "$_live_pid" ] && { kill "$_live_pid" 2>/dev/null; wait "$_live_pid" 2>/dev/null; }; break; }
@@ -18312,7 +18294,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v2026.12.23g"
+_mt_version="v2026.12.23h"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')

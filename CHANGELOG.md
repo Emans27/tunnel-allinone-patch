@@ -1,3 +1,14 @@
+## v2026.12.23h — bar CPU live saja; RAM & SWAP kembali statis
+
+Mengembalikan kotak info ke bentuk semula kecuali CPU:
+
+- Baris `RAM` dan `SWAP` kembali seperti semula (`_box_row`, nilai total M).
+- Baris `CPU` tetap bar live 20 sel, gradasi hijau -> kuning -> merah
+  (truecolor), angka dari delta `/proc/stat`, refresh 1 detik pakai posisi
+  kursor ANSI (ESC 7/8) tanpa clear layar.
+- Input menu 1-10/x tetap bisa diketik/dihapus; updater berhenti sebelum
+  submenu; layar pendek tidak menjalankan updater.
+
 ## v2026.12.23g — bar CPU/RAM/DISK live di menu utama
 
 Kotak info menu utama: baris `RAM` dan `SWAP` statis diganti tiga bar live
