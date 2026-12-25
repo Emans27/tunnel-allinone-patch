@@ -1,3 +1,16 @@
+## v2026.12.23g — bar CPU/RAM/DISK live di menu utama
+
+Kotak info menu utama: baris `RAM` dan `SWAP` statis diganti tiga bar live
+(`CPU`, `RAM`, `DISK`) yang diperbarui tiap 1 detik.
+
+- Bar 20 sel, gradasi hijau -> kuning -> merah (ANSI truecolor). Persentase
+  dari `/proc/stat` (delta CPU), `free -m`, dan `df -P -k /`.
+- Pembaruan pakai `ESC 7` + posisi kursor naik + `CR` + `ESC 8`, tanpa clear
+  layar, jadi pilihan menu (1-10 / x) tetap bisa diketik, dihapus, lalu Enter.
+- Updater dihentikan (kill+wait) sebelum submenu dibuka.
+- Posisi baris bar dihitung dari buffer render; kalau layar terlalu pendek
+  (baris bar sudah tergulung) updater tidak dijalankan sehingga tampilan rapi.
+
 ## v2026.12.23f — cegah "Update" palsu (downgrade) dari cache repo basi
 
 Dirilis tepat setelah v2026.12.23e karena bug ini terlihat di VPS: dashboard
