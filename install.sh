@@ -11654,17 +11654,116 @@ if command -v stunnel >/dev/null 2>&1 || command -v stunnel4 >/dev/null 2>&1; th
   fi
   chmod 600 /etc/stunnel/stunnel.pem 2>/dev/null || true
 
-  # Konfigurasi final: stunnel LOKAL 4443 -> tlsmux 1443.
+  # Konfigurasi final: stunnel LOKAL 4444 -> tlsmux 1443.
+  # 4443 dipegang mytunnel-proxystrip (menelan baris PROXY dari nginx stream).
   # JANGAN 0.0.0.0:443 — 443 milik nginx stream ssl_preread (bind() 98 bila dobel).
   cat > /etc/stunnel/stunnel.conf << 'STUNEOF'
 foreground = yes
 pid = /run/mytunnel-stunnel/stunnel.pid
 output = /var/log/stunnel4/stunnel.log
 [legacy-ssh-tls]
-accept = 127.0.0.1:4443
+accept = 127.0.0.1:4444
 connect = 127.0.0.1:1443
 cert = /etc/stunnel/stunnel.pem
 STUNEOF
+
+  # PROXY-stripper: nginx stream 443 mengirim "PROXY ...\r\n" lebih dulu;
+  # stunnel tak paham header itu (TLS gagal "wrong version number").
+  cat > /usr/local/bin/mytunnel-proxystrip.py << 'PYEOF'
+#!/usr/bin/env python3
+"""Buang baris PROXY protocol v1, teruskan sisanya ke stunnel 4444."""
+import socket, sys, threading
+
+LISTEN = ("127.0.0.1", 4443)
+UPSTREAM = ("127.0.0.1", 4444)
+MAX_HEAD = 108
+
+
+def read_head(conn, timeout=5.0):
+    conn.settimeout(timeout)
+    buf = b""
+    while b"\r\n" not in buf and len(buf) < MAX_HEAD:
+        chunk = conn.recv(MAX_HEAD - len(buf))
+        if not chunk:
+            return buf
+        buf += chunk
+    if not buf.startswith(b"PROXY "):
+        return buf
+    return buf.partition(b"\r\n")[2]
+
+
+def pipe(src, dst):
+    try:
+        while True:
+            data = src.recv(65536)
+            if not data:
+                break
+            dst.sendall(data)
+    except Exception:
+        pass
+    finally:
+        for s in (src, dst):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+
+
+def handle(conn):
+    up = None
+    try:
+        rest = read_head(conn)
+        up = socket.create_connection(UPSTREAM, timeout=10)
+        if rest:
+            up.sendall(rest)
+        conn.settimeout(None)
+        up.settimeout(None)
+        t = threading.Thread(target=pipe, args=(up, conn), daemon=True)
+        t.start()
+        pipe(conn, up)
+        t.join(timeout=1)
+    except Exception:
+        pass
+    finally:
+        for s in (conn, up):
+            try:
+                s.close()
+            except Exception:
+                pass
+
+
+def main():
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(LISTEN)
+    srv.listen(128)
+    while True:
+        try:
+            conn, _ = srv.accept()
+        except Exception:
+            continue
+        threading.Thread(target=handle, args=(conn,), daemon=True).start()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+PYEOF
+  chmod 755 /usr/local/bin/mytunnel-proxystrip.py
+
+  cat > /etc/systemd/system/mytunnel-proxystrip.service << 'PSUNITEOF'
+[Unit]
+Description=mytunnel proxystrip 4443 -> stunnel 4444
+After=network.target mytunnel-stunnel.service
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/mytunnel-proxystrip.py
+Restart=always
+RestartSec=2
+[Install]
+WantedBy=multi-user.target
+PSUNITEOF
+  systemctl enable mytunnel-proxystrip >/dev/null 2>&1 || true
+  systemctl restart mytunnel-proxystrip >/dev/null 2>&1 || systemctl start mytunnel-proxystrip >/dev/null 2>&1 || true
 
   cat > /etc/systemd/system/mytunnel-stunnel.service << SUNITEOF
 [Unit]
@@ -11686,7 +11785,7 @@ SUNITEOF
   systemctl daemon-reload
   systemctl enable mytunnel-stunnel >/dev/null 2>&1 || true
   systemctl restart mytunnel-stunnel >/dev/null 2>&1 || systemctl start mytunnel-stunnel >/dev/null 2>&1 || true
-  echo "tlsmux 127.0.0.1:1443 + stunnel 127.0.0.1:4443 terpasang"
+  echo "tlsmux 127.0.0.1:1443 + proxystrip 4443 + stunnel 127.0.0.1:4444 terpasang"
 else
   echo "PERINGATAN: stunnel tidak bisa dipasang — jalur legacy SSH-TLS 4443 nonaktif"
 fi
@@ -12735,15 +12834,18 @@ lr_xray_block(){
     [ -z "$e" ] && continue
     IFS='|' read -r tag idx <<< "${tagof[$e]:-?|-}"
     # tampil: nama saja (buang "-vless/-trojan/-vmess" dan "@domain")
-    local disp name usage
+    local disp name usage ips
     disp=$(printf '%s' "$e" | cut -d@ -f1 | sed -E 's/-?(vmess|vless|trojan)$//')
     name="$disp"
     # kolom 6 db = BYTE mentah, bukan GB -> konversi (0 tetap "0GB")
     used_b=$(lr_db_used_bytes "$proto" "$e")
     usage="$(lr_fmt_gb_short "$used_b")"
-    # satu baris: "<nama> <pakai> | <port inbound>"
+    # IP online: Stats API (statsonlineiplist) dulu, fallback ekor access.log
+    ips=$(lr_online_cnt "${fullof[$e]:-$e}")
+    [ "${ips:-0}" -eq 0 ] && ips=1
+    # satu baris: "<nama> <pakai> <n>IP | <port inbound>"
     port=$(lr_inbound_port "${tag:-}"); [ -n "$port" ] && [ "$port" != "null" ] || port=443
-    body+="$(lr_esc "$disp") ${usage} | ${port}"$'\n'
+    body+="$(lr_esc "$disp") ${usage} ${ips}IP | ${port}"$'\n'
     total=$((total+1))
   done <<< "$sorted"
   printf '<blockquote><b>Users Login %s</b></blockquote>\n%s\n\n<b>Total : %d</b>' \
@@ -12873,7 +12975,7 @@ lr_send_test(){
   msg+="contoh1 1 PID"$'\n'"contoh2 2 PID"$'\n\n'
   msg+="<b>Total : 2</b>"$'\n\n'
   msg+="<blockquote><b>Users Login VMESS</b></blockquote>"$'\n'
-  msg+="contoh1 54GB | 443"$'\n'"contoh2 12GB | 443"$'\n\n'
+  msg+="contoh1 54GB 1IP | 443"$'\n'"contoh2 12GB 1IP | 443"$'\n\n'
   msg+="<b>Total : 2</b>"
   lr_tg_send "$chat" "$msg" && lr_log "pesan uji terkirim (chat $chat)"
 }
@@ -18321,7 +18423,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v2026.12.23l"
+_mt_version="v2026.12.23m"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
@@ -19754,7 +19856,7 @@ _nginx_h2_style() {
 }
 H2_STYLE="$(_nginx_h2_style)"
 # $1=addr -> blok listen (+ http2 on bila perlu)
-_h2_listen() { if [ "$H2_STYLE" = "on" ]; then printf '  listen %s ssl;\n  http2 on;\n' "$1"; else printf '  listen %s ssl http2;\n' "$1"; fi; }
+_h2_listen() { if [ "$H2_STYLE" = "on" ]; then printf '  listen %s ssl proxy_protocol;\n  http2 on;\n' "$1"; else printf '  listen %s ssl proxy_protocol http2;\n' "$1"; fi; }
 
 # Direktif SSL untuk listener 8444 — DISAMAKAN PERSIS dengan blok 8443 live.
 CERT_CRT="/etc/mytunnel/cert/fullchain.crt"
@@ -19918,12 +20020,12 @@ stream {
     server {
         listen 443;
         ssl_preread on;
-        # PENTING: JANGAN pakai proxy_protocol on di sini. Upstream legacy
-        # (stunnel 4443) TIDAK paham header PROXY -> TLS handshake gagal
-        # ("wrong version number") dan SSH-TLS lewat 443 mati total.
-        # Konsekuensi: variabel proxy_protocol_addr kosong di 8444/9443, jadi
-        # real-IP Xray jatuh ke remote_addr (127.0.0.1). Upgrade path bila
-        # real-IP stream dibutuhkan lagi: PROXY-stripper sebelum stunnel.
+        # PROXY protocol dikirim ke backend supaya real-IP klien sampai ke
+        # nginx 8444/9443 (variabel $proxy_protocol_addr -> $cf_ip -> header
+        # X-Forwarded-For ke Xray = IP aktif benar di menu & laporan).
+        # stunnel 4443 TIDAK paham PROXY: di depannya ada mytunnel-proxystrip
+        # (4443 -> 4444) yang menelan baris PROXY lalu meneruskan sisanya.
+        proxy_protocol on;
         proxy_pass \$tls443_backend;
         proxy_timeout 1h;
         proxy_connect_timeout 10s;
@@ -20219,7 +20321,7 @@ if not re.search(r'listen[ \t]+127\.0\.0\.1:%s[ \t]+ssl' % re.escape(port), s):
         m = re.search(r'^([ \t]*)listen[ \t]+443[ \t]+ssl[^\n]*\n', s, re.M)
     if m:
         indent = m.group(1)
-        s = s[:m.end()] + f'{indent}listen 127.0.0.1:{port} ssl;\n' + s[m.end():]
+        s = s[:m.end()] + f'{indent}listen 127.0.0.1:{port} ssl proxy_protocol;\n' + s[m.end():]
     else:
         # jangkar (c): server TLS utama yang punya ssl_certificate tapi tak punya listen
         sc = re.search(r'^([ \t]*)ssl_certificate[ \t]+', s, re.M)
@@ -20233,7 +20335,7 @@ if not re.search(r'listen[ \t]+127\.0\.0\.1:%s[ \t]+ssl' % re.escape(port), s):
         if ob is None:
             sys.exit('blok server ssl_certificate tak ditemukan')
         ind = ob.group(1)
-        s = s[:ob.end()] + f'{ind}listen 127.0.0.1:{port} ssl;\n' + s[ob.end():]
+        s = s[:ob.end()] + f'{ind}listen 127.0.0.1:{port} ssl proxy_protocol;\n' + s[ob.end():]
 # 9443 SENGAJA tanpa http2: klien WS menawarkan ALPN 'h2,http/1.1'; bila 9443
 # punya http2, nginx 1.18 membalas 400 dan WS mati. h2 untuk gRPC lewat 8443.
 # 2. WAJIB: hapus listen 443 / [::]:443 — blok stream ssl_preread yang mengambil 443.

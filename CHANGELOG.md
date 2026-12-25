@@ -1,3 +1,30 @@
+## v2026.12.23m — real-IP klien sampai ke Xray (jumlah IP aktif benar)
+
+Dua hal:
+
+1. Laporan Telegram kembali menampilkan jumlah IP: `<user> <pakai> <n>IP | <port>`.
+2. Real-IP klien kini benar-benar sampai ke Xray, jadi `Online` di
+   Xray -> 7) Check Users Login dan `<n>IP` di laporan bukan angka default lagi.
+
+Akar masalah: nginx stream 443 tidak mengirim PROXY protocol (stunnel legacy
+tidak paham header itu), sehingga nginx 8444/9443 melihat peer 127.0.0.1 dan
+Xray mencatat `from 127.0.0.1`. Xray membuang loopback dari OnlineMap ->
+`statsonlineiplist` kosong -> semua hitungan IP jadi 0.
+
+Perbaikan:
+
+- nginx stream 443: `proxy_protocol on;`
+- listener 127.0.0.1:9443 / 8444: `ssl proxy_protocol` (menerima header).
+- stunnel dipindah ke 127.0.0.1:4444; `mytunnel-proxystrip.py` (unit
+  `mytunnel-proxystrip`) duduk di 4443, menelan baris `PROXY ...` lalu
+  meneruskan sisa byte ke stunnel. Tanpa ini TLS stunnel gagal
+  ("wrong version number") dan SSH-TLS 443 mati.
+- `$cf_ip` -> `X-Forwarded-For`/`X-Real-IP` ke Xray (sudah ada) sekarang berisi
+  IP klien asli.
+
+Diuji di VPS: banner dropbear lewat TLS 443 tetap muncul, WS `/vless` tetap 101,
+dan `xray api statsonlineiplist` mengembalikan IP klien.
+
 ## v2026.12.23l — laporan Xray tanpa jumlah IP; bingkai Check Users Login rata
 
 - Laporan Telegram Xray: `<user> <pakai> | <port>` (kolom `NIP` dihapus;
