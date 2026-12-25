@@ -1,3 +1,22 @@
+## v2026.12.23k — perbaiki `ip: unbound variable` di lr_isp
+
+`local ip="$1" c="/tmp/.lr_isp_$ip"` mengekspansi semua argumen `local`
+sebelum ada yang di-assign; `$ip` lalu mengambil variabel pemanggil. Aman
+hanya kalau pemanggil kebetulan punya `ip` lokal. Di `lr_send_test` tidak ada
+-> error `ip: unbound variable` (set -u) dan ISP kosong.
+
+- `lr_isp`: `c` dihitung setelah `ip` ter-assign.
+- `lr_send_test`: punya `ip` sendiri (`ip=$(lr_public_ip)`).
+
+## v2026.12.23j — menu 5 (test) tidak lagi "Gagal kirim" saat belum ada user online
+
+`laporan` kosong (tidak ada user online / expired) bukan kegagalan kirim.
+
+- `lr_send_report` mengembalikan kode `4` untuk "tidak ada data", bukan `1`.
+- Menu 5 membedakan: data kosong -> kirim **pesan uji** (format asli, data
+  contoh, ditandai "pesan uji"), gagal kirim -> tetap peringatan.
+- Log berbunyi "tidak ada user online (tidak ada blok aktif)".
+
 ## v2026.12.23i — format login report: DOMAIN/ISP + SSH PID + Xray kuota/IP/port
 
 Format pesan mengikuti contoh pemilik:

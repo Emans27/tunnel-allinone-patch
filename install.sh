@@ -12435,7 +12435,8 @@ lr_domain(){
 }
 
 lr_isp(){
-  local ip="$1" c="/tmp/.lr_isp_$ip" age out
+  local ip="$1" c age out
+  c="/tmp/.lr_isp_$ip"
   if [ -r "$c" ]; then age=$(( $(date +%s) - $(stat -c %Y "$c" 2>/dev/null || echo 0) ))
     [ "$age" -lt 21600 ] && { cat "$c"; return; }; fi
   out=$(curl -4 -fsS --max-time 8 "http://ip-api.com/json/$ip?fields=isp,org,as" 2>/dev/null \
@@ -12828,7 +12829,7 @@ lr_send_report(){
 
   local -a msgs=()
   lr_build_messages msgs
-  [ "${#msgs[@]}" -eq 0 ] && { lr_log "tidak ada blok yang aktif"; return 1; }
+  [ "${#msgs[@]}" -eq 0 ] && { lr_log "tidak ada user online (tidak ada blok aktif)"; return 4; }
 
   # bila satu pesan terlalu panjang, pecah lagi di batas <pre>
   local parts=() cur="" chunk m
@@ -12860,6 +12861,24 @@ lr_send_report(){
   fi
   lr_log "laporan terkirim ($n pesan, chat $chat)"
   return 0
+}
+
+# pesan uji: format sama dengan laporan asli tapi pakai data contoh.
+# Dipakai menu 5 saat belum ada user online supaya token/chat/format tetap teruji.
+lr_send_test(){
+  local chat="${CHAT_ID:-}" dom isp msg hdr ip
+  [ -z "${BOT_TOKEN:-}" ] && { lr_log "gagal: BOT_TOKEN kosong"; return 3; }
+  [ -z "$chat" ] && { lr_log "gagal: CHAT_ID kosong"; return 3; }
+  ip=$(lr_public_ip); dom=$(lr_domain); isp=$(lr_isp "$ip")
+  hdr=$(lr_code "$(printf 'DOMAIN : %s\nISP    : %s' "$dom" "$isp")")
+  msg="$hdr"$'\n<i>pesan uji — data contoh</i>\n\n'
+  msg+="<blockquote><b>Users Login SSH/Dropbear</b></blockquote>"$'\n'
+  msg+="contoh1 1 PID"$'\n'"contoh2 2 PID"$'\n\n'
+  msg+="<b>Total : 2</b>"$'\n\n'
+  msg+="<blockquote><b>Users Login VMESS</b></blockquote>"$'\n'
+  msg+="contoh1 54GB 1IP | 443"$'\n'"contoh2 12GB 1IP | 443"$'\n\n'
+  msg+="<b>Total : 2</b>"
+  lr_tg_send "$chat" "$msg" && lr_log "pesan uji terkirim (chat $chat)"
 }
 
 # pecah html jadi potongan per baris utuh (tidak memotong di tengah <code>)
@@ -13205,8 +13224,15 @@ while true; do
         lr_warn "Token/Chat belum lengkap (menu 1)"; pause; continue
       fi
       echo "  Kirim test ke chat ${CHAT_ID} ..."
-      if lr_send_report; then lr_ok "Terkirim — cek Telegram"
-      else lr_warn "Gagal kirim (cek log: $LR_LOG)"; fi
+      if lr_send_report; then
+        lr_ok "Terkirim — cek Telegram"
+      elif [ "$?" = "4" ]; then
+        echo "  Tidak ada user online — kirim pesan uji (data contoh) ..."
+        if lr_send_test; then lr_ok "Pesan uji terkirim — cek Telegram"
+        else lr_warn "Gagal kirim pesan uji (cek log: $LR_LOG)"; fi
+      else
+        lr_warn "Gagal kirim (cek log: $LR_LOG)"
+      fi
       if [ "${SEND_EXPIRED:-on}" = "on" ]; then
         echo "  Kirim test expired ..."
         if lr_send_expired_report; then lr_ok "Expired terkirim — cek Telegram"
@@ -18298,7 +18324,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v2026.12.23i"
+_mt_version="v2026.12.23k"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
