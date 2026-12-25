@@ -1,3 +1,11 @@
+## v2026.12.23l — laporan Xray tanpa jumlah IP; bingkai Check Users Login rata
+
+- Laporan Telegram Xray: `<user> <pakai> | <port>` (kolom `NIP` dihapus;
+  jumlah IP cukup dilihat di menu Xray -> 7) Check Users Login).
+- Tabel "Check Users Login" (SSH/VMESS/VLESS/TROJAN): lebar kolom ditambah
+  supaya garis kanan kotak tepat 60 kolom (sebelumnya 58).
+- Daftar user SSH: satu baris tadi 61 kolom -> 60.
+
 ## v2026.12.23k — perbaiki `ip: unbound variable` di lr_isp
 
 `local ip="$1" c="/tmp/.lr_isp_$ip"` mengekspansi semua argumen `local`

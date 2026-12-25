@@ -3887,7 +3887,7 @@ _show_user_list_numbered() {
       [ -z "$user" ] && continue
       days=$(_days_left_calc "$exp")
       pidl=$(_ssh_pidlimit "$user" 2>/dev/null); [ -z "$pidl" ] && pidl=0
-      printf -v _inner "%2d) %-13s exp:%-10s %3sd ip:%-2s pid:%-2s %-6s" "$i" "$user" "$exp" "$days" "${limit:-0}" "$pidl" "$status"
+      printf -v _inner "%2d) %-12s exp:%-10s %3sd ip:%-2s pid:%-2s %-6s" "$i" "$user" "$exp" "$days" "${limit:-0}" "$pidl" "$status"
       _menu_row "$_inner"
       i=$((i+1))
     done < <(_list_users_raw)
@@ -4340,7 +4340,7 @@ do_check_login() {
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
   center_in_box "SSH/DropBear User Login"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-  printf "${BLUE}│${RESET} ${BOLD}%-20s %-15s %-15s${RESET} ${BLUE}│${RESET}\n" "Username" "Usage" "Total"
+  printf "${BLUE}│${RESET} ${BOLD}%-22s %-16s %-16s${RESET} ${BLUE}│${RESET}\n" "Username" "Usage" "Total"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
   _ensure_db
   local total_online=0
@@ -4365,7 +4365,7 @@ do_check_login() {
         usage_str="No Usage"
         total_str="0 PID"
       fi
-      printf "${BLUE}│${RESET} %-20s %-15s %-15s ${BLUE}│${RESET}\n" "$user" "$usage_str" "$total_str"
+      printf "${BLUE}│${RESET} %-22s %-16s %-16s ${BLUE}│${RESET}\n" "$user" "$usage_str" "$total_str"
     done < <(_list_users_raw)
   fi
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
@@ -4939,7 +4939,7 @@ do_check_login() {
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
   center_in_box "VMESS User Login"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-  printf "${BLUE}│${RESET} ${BOLD}%-16s %-12s %-7s %-7s %-8s${RESET} ${BLUE}│${RESET}\n" "Username" "Usage" "Total" "Online" "Log"
+  printf "${BLUE}│${RESET} ${BOLD}%-18s %-12s %-7s %-7s %-8s${RESET} ${BLUE}│${RESET}\n" "Username" "Usage" "Total" "Online" "Log"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
   _ensure_db
   local total
@@ -4960,7 +4960,7 @@ do_check_login() {
       [[ "$online_h" =~ ^[0-9]+$ ]] || online_h=0
       log_c=$(_xray_log_count "$email" 2>/dev/null)
       [[ "$log_c" =~ ^[0-9]+$ ]] || log_c=0
-      printf "${BLUE}│${RESET} %-16s %-12s %-7s %-7s %-8s ${BLUE}│${RESET}\n" "$user" "$usage_h" "$total_h" "$online_h" "$log_c"
+      printf "${BLUE}│${RESET} %-18s %-12s %-7s %-7s %-8s ${BLUE}│${RESET}\n" "$user" "$usage_h" "$total_h" "$online_h" "$log_c"
     done < <(_list_users_raw)
   fi
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
@@ -5497,7 +5497,7 @@ do_check_login() {
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
   center_in_box "VLESS User Login"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-  printf "${BLUE}│${RESET} ${BOLD}%-16s %-12s %-7s %-7s %-8s${RESET} ${BLUE}│${RESET}\n" "Username" "Usage" "Total" "Online" "Log"
+  printf "${BLUE}│${RESET} ${BOLD}%-18s %-12s %-7s %-7s %-8s${RESET} ${BLUE}│${RESET}\n" "Username" "Usage" "Total" "Online" "Log"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
   _ensure_db
   local total
@@ -5518,7 +5518,7 @@ do_check_login() {
       [[ "$online_h" =~ ^[0-9]+$ ]] || online_h=0
       log_c=$(_xray_log_count "$email" 2>/dev/null)
       [[ "$log_c" =~ ^[0-9]+$ ]] || log_c=0
-      printf "${BLUE}│${RESET} %-16s %-12s %-7s %-7s %-8s ${BLUE}│${RESET}\n" "$user" "$usage_h" "$total_h" "$online_h" "$log_c"
+      printf "${BLUE}│${RESET} %-18s %-12s %-7s %-7s %-8s ${BLUE}│${RESET}\n" "$user" "$usage_h" "$total_h" "$online_h" "$log_c"
     done < <(_list_users_raw)
   fi
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
@@ -6054,7 +6054,7 @@ do_check_login() {
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
   center_in_box "TROJAN User Login"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-  printf "${BLUE}│${RESET} ${BOLD}%-16s %-12s %-7s %-7s %-8s${RESET} ${BLUE}│${RESET}\n" "Username" "Usage" "Total" "Online" "Log"
+  printf "${BLUE}│${RESET} ${BOLD}%-18s %-12s %-7s %-7s %-8s${RESET} ${BLUE}│${RESET}\n" "Username" "Usage" "Total" "Online" "Log"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
   _ensure_db
   local total
@@ -6075,7 +6075,7 @@ do_check_login() {
       [[ "$online_h" =~ ^[0-9]+$ ]] || online_h=0
       log_c=$(_xray_log_count "$email" 2>/dev/null)
       [[ "$log_c" =~ ^[0-9]+$ ]] || log_c=0
-      printf "${BLUE}│${RESET} %-16s %-12s %-7s %-7s %-8s ${BLUE}│${RESET}\n" "$user" "$usage_h" "$total_h" "$online_h" "$log_c"
+      printf "${BLUE}│${RESET} %-18s %-12s %-7s %-7s %-8s ${BLUE}│${RESET}\n" "$user" "$usage_h" "$total_h" "$online_h" "$log_c"
     done < <(_list_users_raw)
   fi
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
@@ -12735,18 +12735,15 @@ lr_xray_block(){
     [ -z "$e" ] && continue
     IFS='|' read -r tag idx <<< "${tagof[$e]:-?|-}"
     # tampil: nama saja (buang "-vless/-trojan/-vmess" dan "@domain")
-    local disp name usage ips cnt
+    local disp name usage
     disp=$(printf '%s' "$e" | cut -d@ -f1 | sed -E 's/-?(vmess|vless|trojan)$//')
     name="$disp"
     # kolom 6 db = BYTE mentah, bukan GB -> konversi (0 tetap "0GB")
     used_b=$(lr_db_used_bytes "$proto" "$e")
     usage="$(lr_fmt_gb_short "$used_b")"
-    # IP online: Stats API (statsonlineiplist) dulu, fallback ekor access.log
-    ips=$(lr_online_cnt "${fullof[$e]:-$e}")
-    [ "${ips:-0}" -eq 0 ] && ips=1
-    # satu baris: "<nama> <pakai> <n>IP | <port inbound>"
+    # satu baris: "<nama> <pakai> | <port inbound>"
     port=$(lr_inbound_port "${tag:-}"); [ -n "$port" ] && [ "$port" != "null" ] || port=443
-    body+="$(lr_esc "$disp") ${usage} ${ips}IP | ${port}"$'\n'
+    body+="$(lr_esc "$disp") ${usage} | ${port}"$'\n'
     total=$((total+1))
   done <<< "$sorted"
   printf '<blockquote><b>Users Login %s</b></blockquote>\n%s\n\n<b>Total : %d</b>' \
@@ -12876,7 +12873,7 @@ lr_send_test(){
   msg+="contoh1 1 PID"$'\n'"contoh2 2 PID"$'\n\n'
   msg+="<b>Total : 2</b>"$'\n\n'
   msg+="<blockquote><b>Users Login VMESS</b></blockquote>"$'\n'
-  msg+="contoh1 54GB 1IP | 443"$'\n'"contoh2 12GB 1IP | 443"$'\n\n'
+  msg+="contoh1 54GB | 443"$'\n'"contoh2 12GB | 443"$'\n\n'
   msg+="<b>Total : 2</b>"
   lr_tg_send "$chat" "$msg" && lr_log "pesan uji terkirim (chat $chat)"
 }
@@ -18324,7 +18321,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v2026.12.23k"
+_mt_version="v2026.12.23l"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
