@@ -1,3 +1,11 @@
+## v2026.12.25a — rilis 25 Des 2026 (gabungan perubahan 23i-23o)
+
+Isi rilis ini sama dengan v2026.12.23o; hanya nomor versi disamakan dengan
+tanggal rilis. Ringkas: login report format baru (DOMAIN/ISP tiap pesan,
+`<user> <pakai> <n>IP | <port inbound>`, SSH `<user> <n> PID`), menu 5 kirim
+pesan uji saat belum ada user online, bingkai Check Users Login 60 kolom,
+real-IP klien lewat PROXY protocol (Online = IP aktif sebenarnya).
+
 ## v2026.12.23o — header DOMAIN/ISP di tiap pesan; port kembali 10002
 
 - `lr_build_messages` / `lr_build_expired_messages`: header `DOMAIN`/`ISP`
