@@ -12508,10 +12508,11 @@ lr_ssh_block(){
   while read -r u c; do
     [ -z "$u" ] && continue
     [[ "$c" =~ ^[0-9]+$ ]] || c=0
-    body+="$(lr_code "$u | ${c} PID")"$'\n'
+    body+="$(lr_esc "$u") ${c} PID"$'\n'
     total=$((total + 1))
   done <<< "$rows"
-  printf '%s\n\n%s\n%s' "$(lr_code "Users Login SSH/Dropbear")" "${body%$'\n'}" "$(lr_code "Total : $total user")"
+  printf '<blockquote><b>Users Login SSH/Dropbear</b></blockquote>\n%s\n\n<b>Total : %d</b>' \
+    "${body%$'\n'}" "$total"
 }
 
 # ── Xray: user per protokol dari config.json (READ-ONLY) ────
@@ -12619,7 +12620,7 @@ lr_fmt_gb_short(){
   awk -v b="${1:-0}" 'BEGIN{
     if (b+0 <= 0) { print "0GB"; exit }
     if (b < 1073741824) { printf "%.0fMB\n", b/1048576; exit }
-    printf "%.2fGB\n", b/1073741824
+    printf "%.0fGB\n", b/1073741824
   }'
 }
 lr_fmt_gb_int(){
@@ -12682,17 +12683,18 @@ lr_expired_block(){
   [ -z "$rows" ] && return 0
   while read -r line; do
     [ -z "$line" ] && continue
-    body+="$(lr_code "$line")"$'\n'
+    body+="$(lr_esc "$line")"$'\n'
     total=$((total+1))
   done <<< "$rows"
-  printf '%s\n\n%s\n%s' "$(lr_code "Account Expired $proto")" "${body%$'\n'}" "$(lr_code "Total : $total")"
+  printf '<blockquote><b>Account Expired %s</b></blockquote>\n%s\n\n<b>Total : %d</b>' \
+    "$proto" "${body%$'\n'}" "$total"
 }
 
 # ── Xray: blok per protokol ─────────────────────────────────
 # keluarkan <pre> blok untuk satu protokol (VMESS|VLESS|TROJAN)
 lr_xray_block(){
   local proto="$1"
-  local total=0 body email tag idx active_ips line sorted out_html="" used_b
+  local total=0 body email tag idx active_ips line sorted out_html="" used_b port
   local logrows
   logrows=$(lr_xray_log_rows "$XRAY_LOG_MINUTES")
 
@@ -12741,11 +12743,13 @@ lr_xray_block(){
     # IP online: Stats API (statsonlineiplist) dulu, fallback ekor access.log
     ips=$(lr_online_cnt "${fullof[$e]:-$e}")
     [ "${ips:-0}" -eq 0 ] && ips=1
-    # satu baris mono rapi: <code>nama | 12GB | 2 IP</code>
-    body+="$(lr_code "$(printf '%s | %s | %s IP' "$name" "$usage" "$ips")")"$'\n'
+    # satu baris: "<nama> <pakai> <n>IP | <port inbound>"
+    port=$(lr_inbound_port "${tag:-}"); [ -n "$port" ] && [ "$port" != "null" ] || port=443
+    body+="$(lr_esc "$disp") ${usage} ${ips}IP | ${port}"$'\n'
     total=$((total+1))
   done <<< "$sorted"
-  printf '%s\n\n%s\n%s' "$(lr_code "Users Login $proto")" "${body%$'\n'}" "$(lr_code "Total : $total")"
+  printf '<blockquote><b>Users Login %s</b></blockquote>\n%s\n\n<b>Total : %d</b>' \
+    "$proto" "${body%$'\n'}" "$total"
 }
 
 # kolom info opsional: port | id | quota
@@ -12869,7 +12873,7 @@ lr_split_pre(){ awk 'NF{ print }'; }
 lr_build_messages(){
   local ip dom isp header="" first=1 spec block out
   ip=$(lr_public_ip); dom=$(lr_domain); isp=$(lr_isp "$ip")
-  header=$(printf '%s\n%s\n%s' "$(lr_code "IP     : $ip")" "$(lr_code "DOMAIN : $dom")" "$(lr_code "ISP    : $isp")")
+  header=$(lr_code "$(printf 'DOMAIN : %s\nISP    : %s' "$dom" "$isp")")
 
   # $1 = nama array output
   local __out="${1:-LR_MSGS}"
@@ -12918,7 +12922,7 @@ lr_build_html(){
 lr_build_expired_messages(){
   local ip dom isp header="" first=1 spec block out
   ip=$(lr_public_ip); dom=$(lr_domain); isp=$(lr_isp "$ip")
-  header=$(printf '%s\n%s\n%s' "$(lr_code "IP     : $ip")" "$(lr_code "DOMAIN : $dom")" "$(lr_code "ISP    : $isp")")
+  header=$(lr_code "$(printf 'DOMAIN : %s\nISP    : %s' "$dom" "$isp")")
 
   local __out="${1:-LR_MSGS}"
   eval "$__out=()"
@@ -18294,7 +18298,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v2026.12.23h"
+_mt_version="v2026.12.23i"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')

@@ -1,3 +1,24 @@
+## v2026.12.23i — format login report: DOMAIN/ISP + SSH PID + Xray kuota/IP/port
+
+Format pesan mengikuti contoh pemilik:
+
+```
+DOMAIN : id-biz.suneku.web.id
+ISP    : PT Biznet Gio Nusantara
+Users Login SSH/Dropbear
+black 1 PID
+...
+Total : 8
+```
+
+- Header: hanya `DOMAIN` dan `ISP` (baris `IP` dihapus), dalam satu blok mono.
+- SSH: judul `<blockquote><b>Users Login SSH/Dropbear</b>`, baris
+  `<user> <n> PID` (pipa dihapus), `Total : N` bold.
+- Xray (VMESS/VLESS/TROJAN): `<user> <pakai> <n>IP | <port inbound>`,
+  diambil dari tag log lalu `port` inbound di config.json (fallback 443).
+- Pemakaian ditampilkan bulat: `54GB`, bukan `54.00GB`.
+- Blok expired ikut gaya yang sama (judul blockquote, Total bold).
+
 ## v2026.12.23h — bar CPU live saja; RAM & SWAP kembali statis
 
 Mengembalikan kotak info ke bentuk semula kecuali CPU:
