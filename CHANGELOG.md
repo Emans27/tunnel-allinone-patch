@@ -1,3 +1,9 @@
+## v2026.12.23n — port di laporan = port klien (443), bukan port inbound internal
+
+Baris laporan Xray menampilkan `| 10002` (port inbound loopback), padahal
+klien masuk lewat nginx TLS 443. `lr_public_port`: inbound dengan `listen`
+loopback -> `TLS_PORT` dari `config/ports.conf` (443); selain itu port inbound.
+
 ## v2026.12.23m — real-IP klien sampai ke Xray (jumlah IP aktif benar)
 
 Dua hal:
