@@ -12760,16 +12760,21 @@ lr_expired_list(){
   f=$(lr_db_file "$proto")
   [ -r "$f" ] || return 0
   now=$(date +%s)
-  while IFS='|' read -r u pass exp limit_ip quota used status; do
+  # Format DB beda per protokol (ssh 5 kolom, xray 7 kolom) -> status = kolom
+  # TERAKHIR, exp = kolom ke-3. Baris berstatus "active" tidak pernah expired.
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    u=${line%%|*}
     [ -z "$u" ] && continue
-    [ "$status" = "active" ] && continue
-    # abaikan baris yang tidak punya expiry valid
+    st=${line##*|}
+    [ "$st" = "active" ] && continue
+    exp=$(printf '%s' "$line" | cut -d'|' -f3)
     [ -z "$exp" ] && continue
-    # normalisasi expiry: YYYY-MM-DD atau epoch
+    # YYYY-MM-DD berlaku sampai 23:59:59 hari itu (sama dengan autoexpire/menu)
     if [[ "$exp" =~ ^[0-9]{10}$ ]]; then
       [ "$exp" -gt "$now" ] && continue
     elif [[ "$exp" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
-      [ "$(date -d "$exp" +%s 2>/dev/null || echo 0)" -gt "$now" ] && continue
+      [ "$(date -d "$exp 23:59:59" +%s 2>/dev/null || echo 0)" -gt "$now" ] && continue
     fi
     printf '%s | %s\n' "$u" "$exp"
   done < "$f" 2>/dev/null | sort -f
@@ -19201,7 +19206,7 @@ check_ssh() {
     else
       # also check locked/expired
       local sec_exp sec_now
-      sec_exp=$(date -d "$exp" +%s 2>/dev/null || echo 9999999999)
+      sec_exp=$(date -d "$exp 23:59:59" +%s 2>/dev/null || date -d "$exp" +%s 2>/dev/null || echo 9999999999)
       sec_now=$(date +%s 2>/dev/null || echo 0)
       if [ "$sec_exp" -lt "$sec_now" ] 2>/dev/null; then echo -e "  ${YELLOW}⚠ $user kadaluarsa $exp (masih di db+system)${RESET}"; expired=$((expired+1)); fi
     fi
