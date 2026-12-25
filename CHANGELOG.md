@@ -1,4 +1,4 @@
-## v2026.12.25a — rilis 25 Des 2026 (gabungan perubahan 23i-23o)
+## v2026.12.25 — rilis 25 Des 2026 (gabungan perubahan 23i-23o)
 
 Isi rilis ini sama dengan v2026.12.23o; hanya nomor versi disamakan dengan
 tanggal rilis. Ringkas: login report format baru (DOMAIN/ISP tiap pesan,

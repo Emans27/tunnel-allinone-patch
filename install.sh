@@ -3829,7 +3829,7 @@ while true; do
   _live_pid=""
   # layar terlalu pendek -> baris CPU di scrollback, jangan digambar (rusak)
   _rows=$(tput lines 2>/dev/null || echo 24)
-  if [ "$_off_cpu" -lt $(( _rows - 1 )) ]; then
+  if [ "$_off_cpu" -le $(( _rows - 1 )) ]; then
     _live_loop "$_off_cpu" &
     _live_pid=$!
   fi
@@ -18419,7 +18419,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v2026.12.25a"
+_mt_version="v2026.12.25"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
