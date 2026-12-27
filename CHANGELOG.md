@@ -1,3 +1,21 @@
+## v2026.12.27 — kuota & limit IP Xray benar-benar mengunci; bot, laporan, logrotate
+
+- Kuota Xray: akun yang kuotanya habis tidak lagi dibuka otomatis oleh
+  `limitip_xray.sh`; tetap terkunci sampai kuota ditambah/direset.
+- Limit IP Xray: IP dihitung per akun dari Stats API Xray (cadangan: access.log
+  Xray), bukan join nginx yang mencampur IP semua pelanggan. Lock setelah dua
+  pengecekan berturut-turut (`LIMIT_CONFIRM=0` untuk langsung lock).
+- nginx: di balik Cloudflare `$cf_ip` kini IP klien asli, bukan IP edge.
+  `CF-Connecting-IP` hanya dipercaya bila peer memang milik Cloudflare.
+- login-report: "tidak ada user online" bukan kegagalan; laporan expired tetap
+  dikirim. Interval 60 menit ke atas memakai jadwal systemd yang valid.
+- Bot: `/backup` selalu membuat arsip baru, rollback restore ZIP berfungsi, arsip
+  rusak ditolak, mode skrip dipulihkan, offset update tidak lagi tertulis `1`.
+- Restore JSON mengembalikan kode keluar yang benar.
+- logrotate: tidak ada lagi blok nginx dobel; reopen log stunnel lewat
+  `mytunnel-stunnel`.
+- Auto Update melaporkan gagal bila installer gagal.
+
 ## v2026.12.25 — rilis 25 Des 2026 (gabungan perubahan 23i-23o)
 
 Isi rilis ini sama dengan v2026.12.23o; hanya nomor versi disamakan dengan

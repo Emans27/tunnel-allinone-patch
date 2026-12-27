@@ -8094,10 +8094,26 @@ log_format realip '$remote_addr - $cf_ip [$time_local] "$request" $status $body_
 #   1) PROXY protocol dari nginx stream 443 (backend 9443/8444, peer 127.0.0.1)
 #   2) X-Real-IP dari mux lokal (httpmux :80 / tlsmux), peer 127.0.0.1
 #   3) $remote_addr (koneksi langsung ke 8443; sudah ditulis ulang real_ip CF)
-map "$remote_addr|$proxy_protocol_addr|$http_x_real_ip" $cf_ip {
+map "$remote_addr|$proxy_protocol_addr|$http_x_real_ip" $mt_peer {
   "~^127\.0\.0\.1\|(?<pp>[0-9a-fA-F.:]+)\|"   $pp;
   "~^127\.0\.0\.1\|\|(?<mx>[0-9a-fA-F.:]+)$"  $mx;
   default                                        $remote_addr;
+}
+# Lewat stream 443 / httpmux peer nginx selalu 127.0.0.1, jadi real_ip di atas tak
+# berlaku dan $mt_peer = IP edge Cloudflare. CF-Connecting-IP dipakai HANYA bila
+# $mt_peer memang milik Cloudflare; dari klien langsung header itu diabaikan.
+geo $mt_peer $mt_peer_cf {
+  default 0;
+  173.245.48.0/20 1; 103.21.244.0/22 1; 103.22.200.0/22 1; 103.31.4.0/22 1;
+  141.101.64.0/18 1; 108.162.192.0/18 1; 190.93.240.0/20 1; 188.114.96.0/20 1;
+  197.234.240.0/22 1; 198.41.128.0/17 1; 162.158.0.0/15 1; 104.16.0.0/13 1;
+  104.24.0.0/14 1; 172.64.0.0/13 1; 131.0.72.0/22 1;
+  2400:cb00::/32 1; 2606:4700::/32 1; 2803:f800::/32 1; 2405:b500::/32 1;
+  2405:8100::/32 1; 2a06:98c0::/29 1; 2c0f:f248::/32 1;
+}
+map "$mt_peer_cf|$http_cf_connecting_ip" $cf_ip {
+  "~^1\|(?<cc>[0-9a-fA-F.:]+)$"  $cc;
+  default                        $mt_peer;
 }
 access_log /var/log/nginx/access.log realip;
 REALIP_EOF
@@ -10631,8 +10647,17 @@ install_logrotate(){
   if [ -f "$src" ]; then
     mkdir -p "$(dirname "$dst")" 2>/dev/null || true
     cp -a "$src" "$dst" 2>/dev/null || true
+    # blok nginx hanya bila paket nginx tidak membawa file sendiri (path dobel = error)
+    if [ ! -f "$(dirname "$dst")/nginx" ] && [ -f "$ETC/logrotate.d/nginx.fallback" ]; then
+      cat "$ETC/logrotate.d/nginx.fallback" >> "$dst" 2>/dev/null || true
+    fi
     chmod 644 "$dst" 2>/dev/null || true
     echo -e "${GREEN}logrotate: $dst${RESET}"
+  fi
+  # stunnel dijalankan unit mytunnel-stunnel, bukan init.d -> reopen-logs bawaan gagal
+  local st; st="$(dirname "$dst")/stunnel4"
+  if [ -f "$st" ] && grep -q '/etc/init.d/stunnel4 reopen-logs' "$st"; then
+    sed -i 's#^\([[:space:]]*\)/etc/init.d/stunnel4 reopen-logs.*#\1systemctl kill --kill-who=main -s USR1 mytunnel-stunnel.service 2>/dev/null || true#' "$st"
   fi
   if [ -z "$BASE" ] && command -v logrotate >/dev/null 2>&1; then
     # logrotate.timer distro hanya harian; maxsize 50M baru berguna kalau
@@ -10693,9 +10718,9 @@ __EMBED_EOF__
 # Blok log nginx TIDAK selalu ditulis: Debian/Ubuntu sudah membawa file
 # /etc/logrotate.d/nginx untuk path yang sama. Menulis dobel bikin logrotate
 # error "duplicate log entry" dan SELURUH file config di-skip. Tulis hanya
-# bila distro tak menyediakannya.
-if [ ! -f "${BASE}/etc/logrotate.d/nginx" ]; then
-  cat >> "$ETC/logrotate.d/mytunnel" << '__EMBED_EOF__'
+# bila distro tak menyediakannya. Keputusan diambil setup/logrotate.sh saat
+# dijalankan, bukan di sini: paket nginx baru terpasang di tahap [9/13].
+cat > "$ETC/logrotate.d/nginx.fallback" << '__EMBED_EOF__'
 /var/log/nginx/access.log /var/log/nginx/error.log {
     daily
     rotate 14
@@ -10709,7 +10734,7 @@ if [ ! -f "${BASE}/etc/logrotate.d/nginx" ]; then
     endscript
 }
 __EMBED_EOF__
-fi
+chmod 644 "$ETC/logrotate.d/nginx.fallback"
 chmod 644 "$ETC/logrotate.d/mytunnel"
 cat > "$ETC/setup/sshws.sh" << '__EMBED_EOF__'
 #!/bin/bash
@@ -13106,12 +13131,18 @@ lr_timer_apply(){
   # Tulis unit lebih dulu supaya OnCalendar selalu sinkron walau laporan OFF
   local unit=/etc/systemd/system/login-report.timer oc="" m="${INTERVAL_MIN:-30}"
   if [ -n "${DAILY_AT:-}" ]; then
-    oc="*-*-* ${DAILY_AT}:00"
+    oc="OnCalendar=*-*-* ${DAILY_AT}:00"
   elif [ "$m" -ge 1440 ] 2>/dev/null; then
     # 24 jam sekali → tengah malam, bukan *:00/1440 yang tak valid
-    oc="*-*-* 00:00:00"
+    oc="OnCalendar=*-*-* 00:00:00"
+  elif [ $((m % 60)) -eq 0 ] && [ $((24 % (m / 60))) -eq 0 ]; then
+    # kolom menit hanya 0-59: "*:00/60" ke atas ditolak systemd -> pakai kolom jam
+    oc="OnCalendar=*-*-* 00/$((m / 60)):00:00"
+  elif [ $((60 % m)) -eq 0 ]; then
+    oc="OnCalendar=*-*-* *:00/${m}:00"
   else
-    oc="*-*-* *:00/${m}"
+    # interval yang tidak membagi habis jam/hari (mis. 45, 90)
+    oc="OnActiveSec=${m}min"$'\n'"OnUnitActiveSec=${m}min"
   fi
   cat > "$unit" <<EOF
 [Unit]
@@ -13119,7 +13150,7 @@ Description=login-report schedule (auto-generated)
 Documentation=man:systemd.timer(5)
 
 [Timer]
-OnCalendar=${oc}
+${oc}
 Persistent=true
 AccuracySec=1min
 Unit=login-report.service
@@ -13142,13 +13173,15 @@ EOF
 # ── entry point CLI (dipakai systemd service) ───────────────
 main(){
   lr_load_conf || exit 1
-  if lr_send_report; then
-    lr_send_expired_report || true
-    exit 0
-  else
-    lr_warn "pengiriman gagal — cek: lreport → 6 (status)"
-    exit 1
-  fi
+  local rc=0
+  lr_send_report || rc=$?
+  # 4 = tidak ada user online: bukan kegagalan, laporan expired tetap dikirim
+  case "$rc" in
+    0|4) lr_send_expired_report || rc=1; [ "$rc" -eq 4 ] && rc=0 ;;
+  esac
+  [ "$rc" -eq 0 ] && exit 0
+  lr_warn "pengiriman gagal — cek: lreport → 6 (status)"
+  exit 1
 }
 # hanya jalan kalau dieksekusi langsung, bukan di-source (menu butuh fungsi ini)
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then main "$@"; fi
@@ -13670,8 +13703,7 @@ run_once() {
             # client di config memakai email penuh, db memakai nama -> hapus via email
             xray_del_client "$proto" "$email" 2>/dev/null || true
             # set status locked (db key = nama polos)
-            awk -F'|' -v OFS='|' -v u="$key" '$1==u{$7="locked"}1' "$ETC/db/${proto}.txt" > /tmp/.quota_tmp.$$ 2>/dev/null && cat /tmp/.quota_tmp.$$ > "$ETC/db/${proto}.txt" 2>/dev/null
-            chmod 600 "$ETC/db/${proto}.txt" 2>/dev/null || true
+            proto_set_field "$proto" "$key" 7 locked
             echo "[$(date '+%Y-%m-%d %H:%M:%S')] quota lock $proto $email used=$used quota=${quota}GB" >> "$LOG" 2>/dev/null || true
             changed=1
           fi
@@ -13681,7 +13713,6 @@ run_once() {
     done
   done
   if [ "$changed" -eq 1 ]; then xray_reload 2>/dev/null || true; fi
-  rm -f /tmp/.quota_tmp.$$ 2>/dev/null || true
 }
 
 if [ "${1:-}" != "--sourced" ]; then run_once; fi
@@ -13689,25 +13720,13 @@ __EMBED_EOF__
 chmod 755 "$ETC/cron/quota.sh"
 cat > "$ETC/cron/limitip_xray.sh" << '__EMBED_EOF__'
 #!/bin/bash
-# mytunnel cron/limitip_xray.sh - hitung IP client unik per akun via join nginx<->xray access.log, lock sesuai LOCK_MIN (tiap 1 menit)
+# mytunnel cron/limitip_xray.sh - lock akun Xray yang IP online-nya > limit (tiap 1 menit)
 # shellcheck disable=SC1091,SC1090
-# Kenapa join: xray listen 127.0.0.1 dan semua trafik masuk lewat nginx, jadi "from <ip>" di
-# xray access.log selalu 127.0.0.1 dan IP client asli hilang. Sumber IP client = nginx access.log
-# ($remote_addr + timestamp + path), di-join dengan xray access.log pada window SEKARANG-WIN_SEC.
-# Window harus relatif sekarang, BUKAN baris xray terakhir user: kalau pakai baris basi,
-# user yang baru auto-unlock akan langsung ter-lock lagi (relock loop -> terkunci selamanya).
+# Sumber IP: Stats API Xray per email (statsonlineiplist) = IP yang sedang tersambung
+# untuk AKUN itu. Bila API mati: ekor xray access.log per email.
+# JANGAN join dengan nginx access.log: log itu tidak memuat nama akun, sehingga IP
+# semua pelanggan pada path yang sama ikut terhitung untuk setiap akun.
 # LOCK_MIN dibaca dari config/lock_time.conf, diatur lewat Menu 7.) SET REDUCE/TIME.
-#
-# Kenapa: xray listen 127.0.0.1, semua trafik masuk lewat nginx, jadi "from <ip>" di
-# xray access.log selalu 127.0.0.1 dan IP client asli hilang. nginx access.log
-# ($remote_addr, combined format) menyimpan IP client asli + timestamp + path,
-# cukup untuk di-join dengan xray access.log (email user + timestamp).
-#
-# Metode per user: ambil window timestamp N detik dari xray log, lalu cari baris
-# nginx pada window itu dengan path sesuai protokol; IP unik dari baris ngez itu.
-#
-# Batasan jujur: join berbasis waktu, jadi bisa salah atribusi jika beberapa user
-# konek pada detik yang sama. Nilai limit+1 grace + LOCK_MIN menekan false positive.
 set -u
 MYTUNNEL_PREFIX="${MYTUNNEL_PREFIX:-}"
 ETC="${MYTUNNEL_PREFIX}/etc/mytunnel"
@@ -13718,8 +13737,6 @@ STATE_DIR="${MYTUNNEL_PREFIX}/var/lib/mytunnel/state"
 [ -d "$(dirname "$STATE_DIR")" ] || STATE_DIR="/var/lib/mytunnel/state"
 XRAY_LOG="${MYTUNNEL_PREFIX}/var/log/xray/access.log"
 [ -f "$XRAY_LOG" ] || XRAY_LOG="/var/log/xray/access.log"
-NGINX_LOG="${MYTUNNEL_PREFIX}/var/log/nginx/access.log"
-[ -f "$NGINX_LOG" ] || NGINX_LOG="/var/log/nginx/access.log"
 
 for f in colors helpers sysinfo xray_helpers proto_helpers; do
   [ -f "$ETC/lib/$f.sh" ] && . "$ETC/lib/$f.sh" 2>/dev/null
@@ -13734,9 +13751,27 @@ LOCK_MIN="${LOCK_MIN:-15}"
 LIMIT_GRACE="${LIMIT_GRACE:-0}"
 [[ "$LIMIT_GRACE" =~ ^[0-9]+$ ]] || LIMIT_GRACE=0
 
-WIN_SEC=180         # window join nginx<->xray (detik); 180s menahan reconnect/NAT
-NGINX_TAIL=4000     # baris nginx terakhir yang discan
-XRAY_TAIL=4000      # baris xray terakhir yang discan
+WIN_SEC=180         # jeda setelah auto-unlock sebelum boleh lock lagi (detik)
+# 1 = lock hanya bila limit terlampaui pada 2 pengecekan berturut-turut, supaya
+# HP yang ganti IP (seluler <-> wifi) dengan koneksi lama belum putus tidak terkunci.
+LIMIT_CONFIRM="${LIMIT_CONFIRM:-1}"
+
+# Kuota habis = tetap terkunci sampai kuota ditambah/direset, bukan LOCK_MIN.
+_over_quota() { # $1=proto $2=user
+  awk -F'|' -v u="$2" '$1==u && $5+0>0 && $6+0 >= $5*1073741824 {f=1} END{exit !f}' \
+    "$ETC/db/$1.txt" 2>/dev/null
+}
+
+API_OK=""
+_account_ips() { # $1=proto $2=user -> satu IP per baris
+  local em="$2-$1@tunnel"
+  if [ -z "$API_OK" ]; then
+    if timeout 6 "$(_xray_bin)" api statssys -s "$(_xray_api_port_safe)" >/dev/null 2>&1; then API_OK=1; else API_OK=0; fi
+  fi
+  # API hidup + akun tak ditemukan = tidak online; jangan jatuh ke log (IP lama).
+  if [ "$API_OK" = 1 ]; then printf '%s\n' "$em" | _xray_online_ips_api
+  else printf '%s\n' "$em" | _xray_online_ips_log; fi | awk 'NF' | sort -u
+}
 
 _ensure_lockfiles() {
   # Akun locked tanpa state file (lock manual sebelum patch / file terhapus) akan
@@ -13748,6 +13783,7 @@ _ensure_lockfiles() {
     while IFS='|' read -r user _a _b _c _d _e st; do
       [ -n "$user" ] || continue
       [ "$st" = "locked" ] || continue
+      _over_quota "$proto" "$user" && continue
       f="$STATE_DIR/limitip_${proto}_${user}.lock"
       if [ ! -f "$f" ]; then
         # backdate: lock tanpa state file dianggap waktunya sudah lewat
@@ -13762,7 +13798,6 @@ run_once() {
   mkdir -p "$STATE_DIR" 2>/dev/null || true
   _ensure_lockfiles
   _unlock_expired
-  [ -f "$XRAY_LOG" ] && [ -f "$NGINX_LOG" ] || return 0
 
   local changed=0 proto db user limit cnt
   for proto in vmess vless trojan; do
@@ -13793,52 +13828,28 @@ run_once() {
         rm -f "$uf" 2>/dev/null || true
       fi
 
-      # 1) window = SEKARANG mundur WIN_SEC, bukan baris xray terakhir user.
-      #    Kalau acuannya baris terakhir yang basi, user yang sudah auto-unlock akan
-      #    langsung ter-lock lagi di detik yang sama (relock loop -> terkunci selamanya).
-      local win_start win_end
-      win_end=$(( $(date -u +%s) ))
-      win_start=$(( win_end - WIN_SEC ))
-      # abaikan aktivitas sebelum waktu unlock terakhir
-      [ "$skip_ts" -gt "$win_start" ] && win_start=$(( skip_ts + 1 ))
-      # hemat CPU: skip kalau user tak punya aktivitas sama sekali
-      grep -aqF "email: ${user}-${proto}@tunnel" <(tail -n "$XRAY_TAIL" "$XRAY_LOG" 2>/dev/null) || continue
-
-      # 2) IP unik dari nginx log di window itu, path sesuai protokol
-      local ips cnt
-      ips=$(tail -n "$NGINX_TAIL" "$NGINX_LOG" 2>/dev/null | awk -v s="$win_start" -v e="$win_end" -v p="/${proto}" '
-        BEGIN {
-          m["Jan"]=1;m["Feb"]=2;m["Mar"]=3;m["Apr"]=4;m["May"]=5;m["Jun"]=6
-          m["Jul"]=7;m["Aug"]=8;m["Sep"]=9;m["Oct"]=10;m["Nov"]=11;m["Dec"]=12
-        }
-        {
-          ts = $4; sub(/^\[/, "", ts)          # "10/Oct/2026:12:09:50"
-          n = split(ts, a, /[\/:]/)
-          if (n < 6 || !(a[2] in m)) next
-          epoch = mktime(a[3]" "m[a[2]]" "a[1]" "a[4]" "a[5]" "a[6]" 0")
-          if (epoch == "" || epoch < 0) next
-          if (epoch >= s && epoch <= e && $7 == p) print a[4]":"a[5]":"a[6]"|"$1
-        }' | sort -u)
-      # $ips sekarang "HH:MM:SS|IP"; pisahkan untuk hitung dan untuk notifikasi
-      local detail
-      detail=$(printf '%s\n' "$ips" | awk -F'|' 'NF {print $1, $2}' | tail -8)
-      ips=$(printf '%s\n' "$ips" | awk -F'|' 'NF {print $2}' | sort -u)
+      local ips cnt detail over_f="$STATE_DIR/limitip_${proto}_${user}.over"
+      _account_ips "$proto" "$user" > "$STATE_DIR/.limitip_ips.$$" 2>/dev/null
+      ips=$(cat "$STATE_DIR/.limitip_ips.$$" 2>/dev/null)
       cnt=$(printf '%s\n' "$ips" | grep -cE '^[0-9a-fA-F:.]')
+      detail=$(printf '%s\n' "$ips" | awk -v t="$(date +%H:%M:%S)" 'NF {print t, $1}' | tail -8)
 
       [[ "$cnt" =~ ^[0-9]+$ ]] || cnt=0
       # Lock bila IP unik > limit + LIMIT_GRACE (default 0: limit 1 -> 2 IP = lock).
-      # Reconnect ke IP baru tetap dihitung IP berbeda di window WIN_SEC.
       local eff=$((limit + LIMIT_GRACE))
-      if [ "$cnt" -gt "$eff" ]; then
+      if [ "$cnt" -le "$eff" ]; then
+        rm -f "$over_f" 2>/dev/null || true
+      else
+        if [ "$LIMIT_CONFIRM" = 1 ]; then
+          local ot=0; [ -f "$over_f" ] && ot=$(stat -c %Y "$over_f" 2>/dev/null || echo 0)
+          if [ $((now_s - ot)) -gt 150 ]; then touch "$over_f" 2>/dev/null || true; continue; fi
+          rm -f "$over_f" 2>/dev/null || true
+        fi
         xray_del_client "$proto" "$user" 2>/dev/null || true
-        (
-          flock -x 200
-          awk -F'|' -v OFS='|' -v u="$user" '$1==u{$7="locked"}1' "$db" > /tmp/.li2.$$ 2>/dev/null && cat /tmp/.li2.$$ > "$db" 2>/dev/null
-        ) 200>"$db.lock" 2>/dev/null || awk -F'|' -v OFS='|' -v u="$user" '$1==u{$7="locked"}1' "$db" > /tmp/.li2.$$ 2>/dev/null && cat /tmp/.li2.$$ > "$db" 2>/dev/null
-        chmod 600 "$db" 2>/dev/null || true
+        proto_set_field "$proto" "$user" 7 locked
         touch "$STATE_DIR/limitip_${proto}_${user}.lock" 2>/dev/null || true
         rm -f "$STATE_DIR/limitip_${proto}_${user}.unlock" 2>/dev/null || true
-        echo "[$(date '+%Y-%m-%d %H:%M:%S')] limitip lock $proto $user ips=$cnt limit=$limit (nginx-join)" >> "$LOG_FILE" 2>/dev/null || true
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] limitip lock $proto $user ips=$cnt limit=$limit" >> "$LOG_FILE" 2>/dev/null || true
         if [ -r "$ETC/lib/notify.sh" ]; then
           . "$ETC/lib/notify.sh"
           printf '%s\n' "$detail" | ntf_multilogin "Multi Login ${proto^^}" "$user"
@@ -13848,7 +13859,7 @@ run_once() {
     done < "$db"
   done
   [ "$changed" -eq 1 ] && xray_reload 2>/dev/null || true
-  rm -f /tmp/.li2.$$ 2>/dev/null || true
+  rm -f "$STATE_DIR/.limitip_ips.$$" 2>/dev/null || true
 }
 
 _unlock_expired() {
@@ -13866,22 +13877,18 @@ _unlock_expired() {
       local st id
       st=$(awk -F'|' -v u="$user" '$1==u{print $7}' "$ETC/db/${proto}.txt" 2>/dev/null | head -1)
       [ "$st" = "locked" ] || continue
+      _over_quota "$proto" "$user" && continue
       id=$(awk -F'|' -v u="$user" '$1==u{print $2}' "$ETC/db/${proto}.txt" 2>/dev/null | head -1)
       if [ -n "$id" ]; then
         xray_add_client "$proto" "$id" "$user" 2>/dev/null || true
-        (
-          flock -x 200
-          awk -F'|' -v OFS='|' -v u="$user" '$1==u{$7="active"}1' "$ETC/db/${proto}.txt" > /tmp/.li_tmp.$$ 2>/dev/null && cat /tmp/.li_tmp.$$ > "$ETC/db/${proto}.txt" 2>/dev/null
-        ) 200>"$ETC/db/.${proto}.lock" 2>/dev/null || awk -F'|' -v OFS='|' -v u="$user" '$1==u{$7="active"}1' "$ETC/db/${proto}.txt" > /tmp/.li_tmp.$$ 2>/dev/null && cat /tmp/.li_tmp.$$ > "$ETC/db/${proto}.txt" 2>/dev/null
-        chmod 600 "$ETC/db/${proto}.txt" 2>/dev/null || true
+        proto_set_field "$proto" "$user" 7 active
         date +%s > "$STATE_DIR/limitip_${proto}_${user}.unlock" 2>/dev/null || true
         xray_reload 2>/dev/null || true
-        echo "[$(date '+%Y-%m-%d %H:%M:%S')] limitip auto-unlock $proto $user (nginx-join)" >> "$LOG_FILE" 2>/dev/null || true
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] limitip auto-unlock $proto $user" >> "$LOG_FILE" 2>/dev/null || true
         rm -f "$f"
       fi
     fi
   done
-  rm -f /tmp/.li_tmp.$$ 2>/dev/null || true
 }
 
 [ "${1:-}" != "--sourced" ] && run_once
@@ -14024,7 +14031,9 @@ send_msg(){
 
 handle_update(){
   local upd="$1"
-  local chat_id from_id text
+  local chat_id from_id text update_id
+  update_id=$(echo "$upd" | jq -r '.update_id // empty' 2>/dev/null | tr -dc '0-9')
+  [ -n "$update_id" ] || return 0
   chat_id=$(echo "$upd" | jq -r '.message.chat.id // empty' 2>/dev/null)
   from_id=$(echo "$upd" | jq -r '.message.from.id // empty' 2>/dev/null)
   # update offset supaya tidak proses update yang sama lagi
@@ -14092,7 +14101,7 @@ while true; do
     cnt=$(echo "$resp" | jq '.result | length' 2>/dev/null || echo 0)
     if [ "$cnt" -gt 0 ] 2>/dev/null; then
       echo "$resp" | jq -c '.result[]' 2>/dev/null | while IFS= read -r upd; do
-        handle_update "$upd" || true
+        handle_update "$upd" </dev/null || true
         uid=$(echo "$upd" | jq -r '.update_id // empty' 2>/dev/null | tr -dc '0-9')
         if [ -n "$uid" ]; then
           OFFSET=$((uid + 1))
@@ -14265,26 +14274,16 @@ bh_backup_send(){
   [ -f "$conf" ] || { echo "bot.conf tidak ada"; return 1; }
   # shellcheck disable=SC1090
   . "$conf" 2>/dev/null || true
-  local bk ext
-  for ext in zip tar.gz; do
-    bk=$(ls -1t "${BASE}/root/backup"/mytunnel-*."$ext" 2>/dev/null | head -1)
-    [ -n "$bk" ] && break
-    bk=$(ls -1t /root/backup/mytunnel-*."$ext" 2>/dev/null | head -1)
-    [ -n "$bk" ] && break
-  done
-  if [ -z "$bk" ] || [ ! -f "$bk" ]; then
-    if [ -x "$ETC/features/backup.sh" ]; then bash "$ETC/features/backup.sh" 2>&1 | tail -n 10; fi
-    for ext in zip tar.gz; do
-      bk=$(ls -1t "${BASE}/root/backup"/mytunnel-*."$ext" 2>/dev/null | head -1)
-      [ -n "$bk" ] && break
-      bk=$(ls -1t /root/backup/mytunnel-*."$ext" 2>/dev/null | head -1)
-      [ -n "$bk" ] && break
-    done
+  # selalu buat arsip baru; backup.sh sekaligus mengirimnya ke admin
+  local out bk
+  out=$(bash "$ETC/features/backup.sh" backup </dev/null 2>&1)
+  bk=$(printf '%s\n' "$out" | grep -aoE 'mytunnel-[0-9]{8}-[0-9]{6}\.(zip|tar\.gz)' | head -1)
+  [ -n "$bk" ] || { echo "Gagal membuat backup"; return 1; }
+  if printf '%s' "$out" | grep -q 'Gagal kirim ke Telegram'; then
+    echo "Backup $bk dibuat di VPS, tapi gagal dikirim"; return 1
   fi
-  [ -f "$bk" ] || { echo "Backup tidak ditemukan"; return 1; }
-  echo "Mengirim backup $(basename "$bk")..."
-  curl -fsS --max-time 30 "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" -F "chat_id=${ADMIN_ID}" -F "document=@${bk}" -F "caption=Backup $(basename "$bk")" >/dev/null 2>&1 && echo "Backup terkirim" || echo "Gagal kirim backup"
-  bh_log "bot backup sent $(basename "$bk")"
+  echo "Backup baru terkirim: $bk"
+  bh_log "bot backup sent $bk"
 }
 
 bh_restore_from_telegram(){
@@ -14382,8 +14381,13 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     sys.exit(0 if z.infolist() else 1)
 PYPY
         ;;
-      *) tar -xzf "$1" -C "$2" 2>&1 | head -n 20 ;;
+      *) tar -xf "$1" -C "$2" 2>&1 ;;
     esac
+  }
+  # zipfile.extractall() tidak memulihkan mode: skrip jadi 644 -> menu/cron mati
+  _fix_modes() {
+    find "$ETC" -name '*.sh' -type f -exec chmod +x {} + 2>/dev/null || true
+    chmod 600 "$ETC/config/bot.conf" 2>/dev/null || true
   }
   echo "Ekstrak $file_name ..."
   local ok=1 tar_err _dest="${BASE:-/}"
@@ -14403,12 +14407,14 @@ PYPY
         bg_unlock_file "$ETC/config/brand.txt" 2>/dev/null || true
         bg_unlock_file "$ETC/config/.brand.canon" 2>/dev/null || true
       fi
-      _extract_any "$pre_arch" "$_dest" >/dev/null 2>&1 || true
+      _extract_any "$pre_arch" "$_dest" >/dev/null 2>&1 || echo "Rollback GAGAL, pulihkan manual: $pre_arch"
+      _fix_modes
       command -v bg_enforce >/dev/null 2>&1 && bg_enforce >/dev/null 2>&1 || true
     fi
     rm -rf "$tmp_dir" 2>/dev/null || true; return 1
   fi
   # perms
+  _fix_modes
   chmod 600 "$ETC/db/"*.txt 2>/dev/null || true
   chmod 600 "$ETC/db/".*.lock 2>/dev/null || true
   # validate xray + nginx
@@ -14428,7 +14434,8 @@ PYPY
         bg_unlock_file "$ETC/config/brand.txt" 2>/dev/null || true
         bg_unlock_file "$ETC/config/.brand.canon" 2>/dev/null || true
       fi
-      tar -xzf "$pre_arch" -C / 2>/dev/null || true
+      _extract_any "$pre_arch" "$_dest" >/dev/null 2>&1 || echo "Rollback GAGAL, pulihkan manual: $pre_arch"
+      _fix_modes
       command -v bg_enforce >/dev/null 2>&1 && bg_enforce >/dev/null 2>&1 || true
     fi
     rm -rf "$tmp_dir" 2>/dev/null || true; return 1
@@ -14468,10 +14475,12 @@ bh_restore_json_from_telegram(){
   local bs="$ETC/features/backup.sh"
   [ -f "$bs" ] || { echo "features/backup.sh tidak ada"; rm -f "$f"; return 1; }
   local out
-  out=$(bash "$bs" restore-json-file "$f" 2>&1)
+  local rc=0
+  out=$(bash "$bs" restore-json-file "$f" </dev/null 2>&1) || rc=$?
   rm -f "$f" 2>/dev/null || true
   bh_log "bot restore json $file_name"
   echo "$out"
+  [ "$rc" -eq 0 ] || { echo "Restore JSON GAGAL/tidak lengkap: $file_name"; return 1; }
   echo "Restore JSON OK: $file_name"
 }
 
@@ -16046,8 +16055,8 @@ _kirim_dokumen() { # $1=file $2=caption
   _bot_conf token admin
   { [ -z "$token" ] || [ -z "$admin" ]; } && return 0
   [ -s "$f" ] || return 0
-  curl -s -m 120 -o /dev/null -F "chat_id=$admin" -F "document=@$f" \
-    ${cap:+-F "caption=$cap"} "https://api.telegram.org/bot${token}/sendDocument" 2>/dev/null || true
+  curl -fsS -4 -m 120 -o /dev/null -F "chat_id=$admin" -F "document=@$f" \
+    ${cap:+-F "caption=$cap"} "https://api.telegram.org/bot${token}/sendDocument" 2>/dev/null
 }
 
 _kirim_telegram_html() { # $1=teks HTML (blok <pre> bisa dikutip di Telegram)
@@ -16334,7 +16343,7 @@ _restore_from_json() { # $1=file json
     [ -z "$BASE" ] && _do_restart 2>/dev/null || true
     [ "$ok" -eq 0 ] && echo -e "${RED}Restore JSON TIDAK sepenuhnya cocok — lihat baris [!] di atas.${RESET}"
     declare -f fh_log >/dev/null 2>&1 && fh_log "restore json $(basename "$f")" || true
-    return "$ok"
+    [ "$ok" -eq 1 ]; return
   fi
   tmpd=$(mktemp -d)
   # 1) db/*.txt (tambah akun baru, baris lama yang user-nya tak ada tetap dipertahankan)
@@ -16370,7 +16379,7 @@ _restore_from_json() { # $1=file json
   [ -z "$BASE" ] && _show_status
   declare -f fh_log >/dev/null 2>&1 && fh_log "restore json $(basename "$f")" || true
   rm -rf "$tmpd" 2>/dev/null || true
-  return "$ok"
+  [ "$ok" -eq 1 ]; return
 }
 
 # Menu restore JSON: sumber lokal, URL, atau unduh dari bot Telegram (getUpdates).
@@ -16461,7 +16470,7 @@ do_backup() {
     ls -lh "$arch" 2>&1 | sed 's/^/  /'
     echo -e "${CYAN}Panduan restore dikirim ke bot (salin blok kode di pesan Telegram).${RESET}"
     declare -f fh_log >/dev/null 2>&1 && fh_log "backup $arch" || true
-    _kirim_dokumen "$arch" "$(basename "$arch")"
+    _kirim_dokumen "$arch" "$(basename "$arch")" || echo -e "${RED}Gagal kirim ke Telegram${RESET}"
     local brand domain ssh_n vm_n vl_n tr_n tot
     brand=$(cat "$ETC/config/brand.txt" 2>/dev/null | tr -d '\r\n'); [ -z "$brand" ] && brand="MyTunnel"
     domain=$(cat "$ETC/config/domain.txt" 2>/dev/null | tr -d ' \r\n'); [ -z "$domain" ] && domain="-"
@@ -16540,7 +16549,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     sys.exit(0 if z.infolist() else 1)
 PYPY
       ;;
-    *) tar -xzf "$f" -C "$dest" 2>&1 | head -n 20 ;;
+    *) tar -xzf "$f" -C "$dest" 2>&1 ;;
   esac
 }
 
@@ -17765,6 +17774,14 @@ check_update() {
   echo -e "${GREEN}Update valid, jalankan...${RESET}"
   if [ -z "$BASE" ]; then
     bash "$tmp" --no-deps 2>&1 | tail -n 20
+    local rc=${PIPESTATUS[0]}
+    if [ "$rc" -ne 0 ]; then
+      # installer menulis version.txt di tengah jalan: kembalikan agar update ditawarkan lagi
+      echo "$local_ver" > "$VERSION_FILE" 2>/dev/null || true
+      fh_log "autoupdate GAGAL (exit $rc) $local_ver -> $remote_ver"
+      echo -e "${RED}Update GAGAL (exit $rc). Backup: $pre${RESET}"
+      rm -f "$tmp" 2>/dev/null || true; pause; return 1
+    fi
     echo "$remote_ver" > "$VERSION_FILE" 2>/dev/null
     fh_log "autoupdate $local_ver -> $remote_ver"
     echo -e "${GREEN}Update selesai${RESET}"
@@ -18423,7 +18440,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v2026.12.25"
+_mt_version="v2026.12.27"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
@@ -20573,6 +20590,10 @@ echo -e "${CYAN}[9b/13] Setup tlsmux + stunnel (final 443 fallback)...${RESET}"
 _log "[9b/13] tlsmux+stunnel"
 if ! _mt_step bash "$ETC/setup/tlsmux.sh"; then
   echo -e "${YELLOW}Setup tlsmux/stunnel gagal, lanjut (cek manual $ETC/setup/tlsmux.sh)${RESET}" | tee -a "$LOG" 2>/dev/null || true
+fi
+# Paket nginx & stunnel4 membawa file logrotate sendiri: sesuaikan setelah terpasang.
+if [ -z "$BASE" ] && [ -f "$ETC/setup/logrotate.sh" ]; then
+  bash "$ETC/setup/logrotate.sh" >/dev/null 2>&1 || true
 fi
 
 echo -e "${CYAN}[9c/13] Setup httpmux port 80 (SSH enhanced)...${RESET}"
