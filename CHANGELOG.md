@@ -1,3 +1,13 @@
+## v26.12.28d — Edit Limit IP / Limit Bandwidth di menu VMess, VLESS, Trojan
+
+- Menu VMess/VLESS/Trojan ditambah 13.) Edit Limit IP, 14.) Edit Limit IP All,
+  15.) Edit Limit Bandwidth (quota GB), 16.) Edit Limit All Bandwidth, dan
+  17.) Back to Menu.
+- Limit IP <=100, Limit Bandwidth <=9999 GB (0 = tak terbatas); perubahan
+  disimpan di db dan dipakai cron `limitip_xray.sh` / `quota.sh`.
+- Usage (`used`) tidak direset saat reboot; restore mengembalikan nilai usage
+  dan limit sesuai arsip backup.
+
 ## v26.12.28c — Create custom ID bebas (tidak wajib UUID)
 
 - VMess/VLESS `Create [Custom UUID]` sekarang menerima ID bebas seperti `uyeh`

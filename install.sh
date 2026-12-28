@@ -2888,6 +2888,89 @@ _mt_port_active() {
   return 0
 }
 
+# ── Edit Limit IP / Bandwidth (dipakai menu VMess/VLESS/Trojan) ─────────────
+_proto_set_field_all() { # $1=idx $2=val ; semua akun di DB protokol aktif
+  local idx="$1" val="$2" db lock tmp
+  db=$(_proto_db "$PROTO"); lock=$(_proto_lockfile "$PROTO")
+  _ensure_proto_db "$PROTO"
+  tmp=$(mktemp)
+  (
+    flock -x 200
+    awk -F'|' -v OFS='|' -v c="$idx" -v v="$val" '$1!="" && $1!~/^#/{$c=v}1' "$db" > "$tmp" 2>/dev/null && cat "$tmp" > "$db" 2>/dev/null
+    chmod 600 "$db" 2>/dev/null || true
+  ) 200>"$lock" 2>/dev/null || {
+    awk -F'|' -v OFS='|' -v c="$idx" -v v="$val" '$1!="" && $1!~/^#/{$c=v}1' "$db" > "$tmp" 2>/dev/null && cat "$tmp" > "$db" 2>/dev/null
+    chmod 600 "$db" 2>/dev/null || true
+  }
+  rm -f "$tmp" 2>/dev/null || true
+}
+
+proto_edit_limit_ip() {
+  _show_user_list_numbered
+  [ ! -s "$DB" ] && { echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; }
+  local num user cur new
+  echo -ne "${CYAN}Pilih nomor edit Limit IP: ${RESET}"; read -r num
+  [[ "$num" =~ ^[0-9]+$ ]] || { echo -e "${RED}Angka${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; }
+  user=$(_pick_user_by_number "$num")
+  [ -z "$user" ] && { echo -e "${RED}Nomor tidak ada${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; }
+  cur=$(proto_get_field "$PROTO" "$user" 4 2>/dev/null); [ -z "$cur" ] && cur=0
+  echo -e "${DIM}Limit IP ${user} sekarang: ${cur} (0 = tanpa batas)${RESET}"
+  echo -ne "${CYAN}Limit IP baru [0-100]: ${RESET}"; read -r new
+  [ -z "$new" ] && new=0
+  [[ "$new" =~ ^[0-9]+$ ]] && [ "$new" -ge 0 ] && [ "$new" -le 100 ] || { echo -e "${RED}Harus angka 0-100${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; }
+  proto_set_field "$PROTO" "$user" 4 "$new"
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] $PROTO limit_ip $user $cur -> $new" >> "$LOG" 2>/dev/null || true
+  echo -e "${GREEN}Limit IP $user: $cur -> $new${RESET}"
+  echo -ne "${GREY}Enter...${RESET}"; read -r _
+}
+
+proto_edit_limit_ip_all() {
+  local new
+  echo -ne "${CYAN}Set Limit IP semua user $PROTO [0-100, 0=tak terbatas]: ${RESET}"; read -r new
+  [ -z "$new" ] && new=0
+  [[ "$new" =~ ^[0-9]+$ ]] && [ "$new" -ge 0 ] && [ "$new" -le 100 ] || { echo -e "${RED}Harus angka 0-100${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; }
+  echo -ne "${YELLOW}Yakin ubah Limit IP semua user $PROTO ke ${new}? [y/N]: ${RESET}"; read -r yn
+  case "$yn" in y|Y|yes|YES) ;; *) echo "Batal"; return 0;; esac
+  _proto_set_field_all 4 "$new"
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] $PROTO limit_ip all -> $new" >> "$LOG" 2>/dev/null || true
+  echo -e "${GREEN}Semua Limit IP $PROTO di-set ${new}${RESET}"
+  echo -ne "${GREY}Enter...${RESET}"; read -r _
+}
+
+proto_edit_limit_bw() {
+  _show_user_list_numbered
+  [ ! -s "$DB" ] && { echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; }
+  local num user cur new used usedgb
+  echo -ne "${CYAN}Pilih nomor edit Limit Bandwidth: ${RESET}"; read -r num
+  [[ "$num" =~ ^[0-9]+$ ]] || { echo -e "${RED}Angka${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; }
+  user=$(_pick_user_by_number "$num")
+  [ -z "$user" ] && { echo -e "${RED}Nomor tidak ada${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; }
+  cur=$(proto_get_field "$PROTO" "$user" 5 2>/dev/null); [ -z "$cur" ] && cur=0
+  used=$(proto_get_field "$PROTO" "$user" 6 2>/dev/null); [ -z "$used" ] && used=0
+  usedgb=$(awk -v u="$used" 'BEGIN{printf "%.2f", (u+0)/1073741824}')
+  echo -e "${DIM}Limit Bandwidth ${user} sekarang: ${cur} GB (terpakai: ${usedgb} GB, 0 = tanpa batas)${RESET}"
+  echo -ne "${CYAN}Limit Bandwidth baru (GB) [0-9999]: ${RESET}"; read -r new
+  [ -z "$new" ] && new=0
+  [[ "$new" =~ ^[0-9]+$ ]] && [ "$new" -ge 0 ] && [ "$new" -le 9999 ] || { echo -e "${RED}Harus angka 0-9999${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; }
+  proto_set_field "$PROTO" "$user" 5 "$new"
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] $PROTO limit_bw $user $cur -> $new GB" >> "$LOG" 2>/dev/null || true
+  echo -e "${GREEN}Limit Bandwidth $user: $cur GB -> $new GB (dicek cron quota tiap 1 menit)${RESET}"
+  echo -ne "${GREY}Enter...${RESET}"; read -r _
+}
+
+proto_edit_limit_bw_all() {
+  local new
+  echo -ne "${CYAN}Set Limit Bandwidth semua user $PROTO (GB) [0-9999, 0=tak terbatas]: ${RESET}"; read -r new
+  [ -z "$new" ] && new=0
+  [[ "$new" =~ ^[0-9]+$ ]] && [ "$new" -ge 0 ] && [ "$new" -le 9999 ] || { echo -e "${RED}Harus angka 0-9999${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; }
+  echo -ne "${YELLOW}Yakin ubah Limit Bandwidth semua user $PROTO ke ${new} GB? [y/N]: ${RESET}"; read -r yn
+  case "$yn" in y|Y|yes|YES) ;; *) echo "Batal"; return 0;; esac
+  _proto_set_field_all 5 "$new"
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] $PROTO limit_bw all -> $new GB" >> "$LOG" 2>/dev/null || true
+  echo -e "${GREEN}Semua Limit Bandwidth $PROTO di-set ${new} GB${RESET}"
+  echo -ne "${GREY}Enter...${RESET}"; read -r _
+}
+
 gen_links() {
   local proto="$1" user="$2"
   local id expiry domain
@@ -5006,7 +5089,11 @@ while true; do
   center_in_box "UTILITIES"
   _menu_row "11.) Check Config"
   _menu_row "12.) Recovery"
-  _menu_row "13.) Back to Menu"
+  _menu_row "13.) Edit Limit IP"
+  _menu_row "14.) Edit Limit IP All"
+  _menu_row "15.) Edit Limit Bandwidth"
+  _menu_row "16.) Edit Limit All Bandwidth"
+  _menu_row "17.) Back to Menu"
   _menu_row "x.) Exit"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   echo -ne "${VALUE}Select From Options : ${RESET}"
@@ -5024,7 +5111,11 @@ while true; do
     10) do_unlock ;;
     11) do_check_config ;;
     12) do_recovery ;;
-    13|b|B) break ;;
+    13) proto_edit_limit_ip ;;
+    14) proto_edit_limit_ip_all ;;
+    15) proto_edit_limit_bw ;;
+    16) proto_edit_limit_bw_all ;;
+    17|b|B) break ;;
     x|X) exit 0 ;;
     *) echo -e "${YELLOW}Pilihan tidak valid${RESET}"; sleep 1 ;;
   esac
@@ -5569,7 +5660,11 @@ while true; do
   center_in_box "UTILITIES"
   _menu_row "11.) Check Config"
   _menu_row "12.) Recovery"
-  _menu_row "13.) Back to Menu"
+  _menu_row "13.) Edit Limit IP"
+  _menu_row "14.) Edit Limit IP All"
+  _menu_row "15.) Edit Limit Bandwidth"
+  _menu_row "16.) Edit Limit All Bandwidth"
+  _menu_row "17.) Back to Menu"
   _menu_row "x.) Exit"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   echo -ne "${VALUE}Select From Options : ${RESET}"
@@ -5587,7 +5682,11 @@ while true; do
     10) do_unlock ;;
     11) do_check_config ;;
     12) do_recovery ;;
-    13|b|B) break ;;
+    13) proto_edit_limit_ip ;;
+    14) proto_edit_limit_ip_all ;;
+    15) proto_edit_limit_bw ;;
+    16) proto_edit_limit_bw_all ;;
+    17|b|B) break ;;
     x|X) exit 0 ;;
     *) echo -e "${YELLOW}Pilihan tidak valid${RESET}"; sleep 1 ;;
   esac
@@ -6131,7 +6230,11 @@ while true; do
   center_in_box "UTILITIES"
   _menu_row "11.) Check Config"
   _menu_row "12.) Recovery"
-  _menu_row "13.) Back to Menu"
+  _menu_row "13.) Edit Limit IP"
+  _menu_row "14.) Edit Limit IP All"
+  _menu_row "15.) Edit Limit Bandwidth"
+  _menu_row "16.) Edit Limit All Bandwidth"
+  _menu_row "17.) Back to Menu"
   _menu_row "x.) Exit"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
   echo -ne "${VALUE}Select From Options : ${RESET}"
@@ -6149,7 +6252,11 @@ while true; do
     10) do_unlock ;;
     11) do_check_config ;;
     12) do_recovery ;;
-    13|b|B) break ;;
+    13) proto_edit_limit_ip ;;
+    14) proto_edit_limit_ip_all ;;
+    15) proto_edit_limit_bw ;;
+    16) proto_edit_limit_bw_all ;;
+    17|b|B) break ;;
     x|X) exit 0 ;;
     *) echo -e "${YELLOW}Pilihan tidak valid${RESET}"; sleep 1 ;;
   esac
@@ -18502,7 +18609,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.28c"
+_mt_version="v26.12.28d"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
