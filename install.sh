@@ -4075,15 +4075,12 @@ do_trial() {
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
   center_in_box "Trial SSH"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
-  local inp_dur inp_limit trial_min trial_limit days
+  local inp_dur trial_min trial_limit=0 days
   echo -ne "${CYAN}Durasi trial [60m, contoh 30m/2h, default 60m]: ${RESET}"; read -r inp_dur
   trial_min=$(_parse_duration_to_min "$inp_dur" 60)
   [[ "$trial_min" =~ ^[0-9]+$ ]] || trial_min=60
   [ "$trial_min" -lt 1 ] && trial_min=1
   [ "$trial_min" -gt 10080 ] && trial_min=10080
-  echo -ne "${CYAN}Limit IP [1, 0=unlimited]: ${RESET}"; read -r inp_limit
-  [[ "$inp_limit" =~ ^[0-9]+$ ]] || inp_limit=1
-  trial_limit="$inp_limit"
   # days = ceil(min/1440)
   days=$(( (trial_min + 1439) / 1440 ))
   [ "$days" -lt 1 ] && days=1
@@ -4112,7 +4109,7 @@ do_trial() {
       fi
     fi
   fi
-  echo -e "${GREEN}Trial dibuat ${_human} (exp $exp, limit $trial_limit IP)${RESET}"
+  echo -e "${GREEN}Trial dibuat ${_human} (exp $exp, limit IP unlimited)${RESET}"
   print_ssh_account_info "$user" "$pass" "$exp" "$trial_limit" 2>/dev/null || true
   if declare -f ah_notify_admin_mono >/dev/null 2>&1; then
     ah_notify_admin_mono "$(ssh_account_block "$user" "$pass" "$exp" 2>/dev/null)" 2>/dev/null || true
@@ -4760,18 +4757,12 @@ do_trial() {
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
   center_in_box "Trial VMESS"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
-  local inp_dur inp_limit inp_quota trial_min trial_limit trial_quota days
+  local inp_dur trial_min trial_limit=0 trial_quota=0 days
   echo -ne "${CYAN}Durasi trial [60m, contoh 30m/2h, default 60m]: ${RESET}"; read -r inp_dur
   trial_min=$(_parse_duration_to_min "$inp_dur" 60)
   [[ "$trial_min" =~ ^[0-9]+$ ]] || trial_min=60
   [ "$trial_min" -lt 1 ] && trial_min=1
   [ "$trial_min" -gt 10080 ] && trial_min=10080
-  echo -ne "${CYAN}Limit IP [1, 0=unlimited]: ${RESET}"; read -r inp_limit
-  [[ "$inp_limit" =~ ^[0-9]+$ ]] || inp_limit=1
-  trial_limit="$inp_limit"
-  echo -ne "${CYAN}Quota GB [1, 0=unlimited]: ${RESET}"; read -r inp_quota
-  [[ "$inp_quota" =~ ^[0-9]+$ ]] || inp_quota=1
-  trial_quota="$inp_quota"
   days=$(( (trial_min + 1439) / 1440 ))
   [ "$days" -lt 1 ] && days=1
   local rnd user id
@@ -4786,7 +4777,7 @@ do_trial() {
   if [ "$PROTO" = "trojan" ]; then id=$(gen_password); else id=$(gen_uuid); fi
   if ! proto_create "$PROTO" "$user" "$id" "$days" "$trial_limit" "$trial_quota" 2>&1; then echo -e "${RED}Gagal buat trial${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 1; fi
   local _human; if [ "$trial_min" -ge 60 ] && [ $((trial_min % 60)) -eq 0 ]; then _human="$((trial_min/60)) jam"; else _human="${trial_min} menit"; fi
-  echo -e "${GREEN}Trial dibuat $_human (exp ${days} hari, limit $trial_limit IP, quota $trial_quota GB)${RESET}"
+  echo -e "${GREEN}Trial dibuat $_human (exp ${days} hari, limit IP unlimited, bandwidth unlimited)${RESET}"
   print_proto_account_info "$PROTO" "$user" 2>/dev/null || gen_links "$PROTO" "$user" 2>/dev/null || true
   if declare -f ah_notify_admin >/dev/null 2>&1; then
     _ntf=$(print_proto_account_info "$PROTO" "$user" 2>/dev/null || gen_links "$PROTO" "$user" 2>/dev/null || echo "$PROTO trial $user")
@@ -5331,18 +5322,12 @@ do_trial() {
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
   center_in_box "Trial VLESS"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
-  local inp_dur inp_limit inp_quota trial_min trial_limit trial_quota days
+  local inp_dur trial_min trial_limit=0 trial_quota=0 days
   echo -ne "${CYAN}Durasi trial [60m, contoh 30m/2h, default 60m]: ${RESET}"; read -r inp_dur
   trial_min=$(_parse_duration_to_min "$inp_dur" 60)
   [[ "$trial_min" =~ ^[0-9]+$ ]] || trial_min=60
   [ "$trial_min" -lt 1 ] && trial_min=1
   [ "$trial_min" -gt 10080 ] && trial_min=10080
-  echo -ne "${CYAN}Limit IP [1, 0=unlimited]: ${RESET}"; read -r inp_limit
-  [[ "$inp_limit" =~ ^[0-9]+$ ]] || inp_limit=1
-  trial_limit="$inp_limit"
-  echo -ne "${CYAN}Quota GB [1, 0=unlimited]: ${RESET}"; read -r inp_quota
-  [[ "$inp_quota" =~ ^[0-9]+$ ]] || inp_quota=1
-  trial_quota="$inp_quota"
   days=$(( (trial_min + 1439) / 1440 ))
   [ "$days" -lt 1 ] && days=1
   local rnd user id
@@ -5357,7 +5342,7 @@ do_trial() {
   if [ "$PROTO" = "trojan" ]; then id=$(gen_password); else id=$(gen_uuid); fi
   if ! proto_create "$PROTO" "$user" "$id" "$days" "$trial_limit" "$trial_quota" 2>&1; then echo -e "${RED}Gagal buat trial${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 1; fi
   local _human; if [ "$trial_min" -ge 60 ] && [ $((trial_min % 60)) -eq 0 ]; then _human="$((trial_min/60)) jam"; else _human="${trial_min} menit"; fi
-  echo -e "${GREEN}Trial dibuat $_human (exp ${days} hari, limit $trial_limit IP, quota $trial_quota GB)${RESET}"
+  echo -e "${GREEN}Trial dibuat $_human (exp ${days} hari, limit IP unlimited, bandwidth unlimited)${RESET}"
   print_proto_account_info "$PROTO" "$user" 2>/dev/null || gen_links "$PROTO" "$user" 2>/dev/null || true
   if declare -f ah_notify_admin >/dev/null 2>&1; then
     _ntf=$(print_proto_account_info "$PROTO" "$user" 2>/dev/null || gen_links "$PROTO" "$user" 2>/dev/null || echo "$PROTO trial $user")
@@ -5902,18 +5887,12 @@ do_trial() {
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
   center_in_box "Trial TROJAN"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
-  local inp_dur inp_limit inp_quota trial_min trial_limit trial_quota days
+  local inp_dur trial_min trial_limit=0 trial_quota=0 days
   echo -ne "${CYAN}Durasi trial [60m, contoh 30m/2h, default 60m]: ${RESET}"; read -r inp_dur
   trial_min=$(_parse_duration_to_min "$inp_dur" 60)
   [[ "$trial_min" =~ ^[0-9]+$ ]] || trial_min=60
   [ "$trial_min" -lt 1 ] && trial_min=1
   [ "$trial_min" -gt 10080 ] && trial_min=10080
-  echo -ne "${CYAN}Limit IP [1, 0=unlimited]: ${RESET}"; read -r inp_limit
-  [[ "$inp_limit" =~ ^[0-9]+$ ]] || inp_limit=1
-  trial_limit="$inp_limit"
-  echo -ne "${CYAN}Quota GB [1, 0=unlimited]: ${RESET}"; read -r inp_quota
-  [[ "$inp_quota" =~ ^[0-9]+$ ]] || inp_quota=1
-  trial_quota="$inp_quota"
   days=$(( (trial_min + 1439) / 1440 ))
   [ "$days" -lt 1 ] && days=1
   local rnd user id
@@ -5928,7 +5907,7 @@ do_trial() {
   if [ "$PROTO" = "trojan" ]; then id=$(gen_password); else id=$(gen_uuid); fi
   if ! proto_create "$PROTO" "$user" "$id" "$days" "$trial_limit" "$trial_quota" 2>&1; then echo -e "${RED}Gagal buat trial${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 1; fi
   local _human; if [ "$trial_min" -ge 60 ] && [ $((trial_min % 60)) -eq 0 ]; then _human="$((trial_min/60)) jam"; else _human="${trial_min} menit"; fi
-  echo -e "${GREEN}Trial dibuat $_human (exp ${days} hari, limit $trial_limit IP, quota $trial_quota GB)${RESET}"
+  echo -e "${GREEN}Trial dibuat $_human (exp ${days} hari, limit IP unlimited, bandwidth unlimited)${RESET}"
   print_proto_account_info "$PROTO" "$user" 2>/dev/null || gen_links "$PROTO" "$user" 2>/dev/null || true
   if declare -f ah_notify_admin >/dev/null 2>&1; then
     _ntf=$(print_proto_account_info "$PROTO" "$user" 2>/dev/null || gen_links "$PROTO" "$user" 2>/dev/null || echo "$PROTO trial $user")
@@ -18606,7 +18585,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.28e"
+_mt_version="v26.12.28f"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')

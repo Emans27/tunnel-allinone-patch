@@ -1,3 +1,8 @@
+## v26.12.28f — Trial cukup isi durasi; limit IP & bandwidth unlimited
+
+- Menu Trial SSH, VMess, VLESS, Trojan tidak lagi meminta Limit IP / Quota.
+  Cukup masukkan durasi; limit IP dan bandwidth/quota di-set 0 (unlimited).
+
 ## v26.12.28e — rapikan menu utama
 
 - Menu utama: hapus 8.) SET BRAND NAME dan 9.) CHECK SERVICES; LOGIN REPORT
