@@ -1,3 +1,15 @@
+## v26.12.28a — restore via bot: user Linux & client Xray dibuat ulang
+
+- Bot restore kini menjalankan `accounts.py restore` setelah ekstrak: user Linux
+  (password/expiry/lock) dan client Xray diselaraskan dari db hasil restore,
+  jadi akun SSH/Xray tidak lagi auth failed setelah rebuild.
+- Setelah restore, `/root/configure-final-443.sh` dijalankan agar gaya `http2`
+  cocok dengan Nginx VPS (backup dari Nginx baru -> VPS Debian Nginx 1.22).
+- Kode program versi sekarang (`lib/menu/setup/bot/...`, `bot.conf`, VERSION)
+  dipertahankan saat restore arsip lama; hanya data/config/db/cert yang diambil
+  dari arsip, sehingga perbaikan tidak ter-downgrade.
+- Validasi restore kini juga menjalankan `nginx -t`.
+
 ## v26.12.28 — install ulang: final 443 mengenali proxystrip 4443 -> stunnel 4444
 
 - Format versi kini `vYY.MM.DD` (`v26.12.28`), menggantikan `v2026.12.28`.

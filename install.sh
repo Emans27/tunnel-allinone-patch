@@ -14343,7 +14343,7 @@ sys.exit(0 if any(x.startswith(("etc/mytunnel/", "./etc/mytunnel/")) for x in n)
   mkdir -p "$bk_dir" 2>/dev/null || true
   pre_arch="$bk_dir/mytunnel-pre-restore-$(date +%Y%m%d-%H%M%S 2>/dev/null).zip"
   if command -v python3 >/dev/null 2>&1; then
-    MTK_ROOT="${BASE:-/}" MTK_ITEMS="etc/mytunnel usr/local/etc/xray/config.json" python3 - "$pre_arch" <<'PYPY' 2>/dev/null || pre_ok=0
+    MTK_ROOT="${BASE:-/}" MTK_ITEMS="etc/mytunnel usr/local/etc/xray/config.json etc/nginx/conf.d/mytunnel.conf etc/nginx/conf.d/mytunnel-locations.inc etc/nginx/conf.d/mytunnel-realip.conf" python3 - "$pre_arch" <<'PYPY' 2>/dev/null || pre_ok=0
 import os, sys, zipfile
 root = os.environ["MTK_ROOT"]
 n = 0
@@ -14395,6 +14395,19 @@ PYPY
   }
   echo "Ekstrak $file_name ..."
   local ok=1 tar_err _dest="${BASE:-/}"
+  # Simpan kode program versi SEKARANG (lib/menu/setup/bot/..., bot.conf, VERSION)
+  # supaya arsip lama tidak men-downgrade perbaikan; data (config/db/cert) tetap
+  # diambil dari arsip.
+  local _keep_tar="$tmp_dir/code-keep.tar.gz" _keep_items="" _keep_n=0 _k
+  for _k in etc/mytunnel/lib etc/mytunnel/menu etc/mytunnel/setup etc/mytunnel/cron \
+            etc/mytunnel/features etc/mytunnel/advanced etc/mytunnel/slowdns etc/mytunnel/usr \
+            etc/mytunnel/login-report etc/mytunnel/bot/bot.sh etc/mytunnel/bot/handlers.sh \
+            etc/mytunnel/login.sh etc/mytunnel/verify.sh etc/mytunnel/uninstall.sh \
+            etc/mytunnel/VERSION etc/mytunnel/CHANGELOG.md \
+            etc/mytunnel/config/version.txt etc/mytunnel/config/bot.conf; do
+    [ -e "${BASE:-}/$_k" ] && _keep_items="$_keep_items $_k"
+  done
+  if [ -n "$_keep_items" ] && tar -czf "$_keep_tar" -C "${BASE:-/}" $_keep_items 2>/dev/null; then _keep_n=1; fi
   # brand.txt/.brand.canon bisa chattr +i -> ekstrak gagal "File exists". Buka sementara.
   if [ -f "$ETC/lib/brand_guard.sh" ]; then . "$ETC/lib/brand_guard.sh" 2>/dev/null || true; fi
   if command -v bg_unlock_file >/dev/null 2>&1; then
@@ -14421,8 +14434,27 @@ PYPY
   _fix_modes
   chmod 600 "$ETC/db/"*.txt 2>/dev/null || true
   chmod 600 "$ETC/db/".*.lock 2>/dev/null || true
+  # pulihkan kode terbaru di atas arsip lama (data dari arsip tidak disentuh)
+  if [ "$_keep_n" = "1" ]; then
+    tar -xzf "$_keep_tar" -C "${BASE:-/}" 2>/dev/null || true
+    _fix_modes
+  fi
+  # selaraskan akun nyata: user Linux (password/expiry/lock) + client Xray dari db
+  local acc_rc=0 acc_out=""
+  if command -v python3 >/dev/null 2>&1 && [ -r "$ETC/lib/accounts.py" ]; then
+    acc_out=$(python3 "$ETC/lib/accounts.py" restore --db-dir "$ETC/db" 2>&1) || acc_rc=$?
+    printf '%s\n' "$acc_out" | tail -n 10
+  fi
+  # normalisasi nginx (gaya http2 / route 443) sesuai nginx VPS ini
+  local f443_rc=0
+  if [ -z "$BASE" ] && [ -f /root/configure-final-443.sh ]; then
+    bash /root/configure-final-443.sh >/tmp/bot-restore-f443.log 2>&1 || f443_rc=$?
+    [ "$f443_rc" -eq 0 ] || { tail -n 8 /tmp/bot-restore-f443.log 2>/dev/null; echo "Normalisasi 443 gagal"; }
+  fi
   # validate xray + nginx
   local valid=1
+  [ "$acc_rc" -eq 0 ] || valid=0
+  [ "$f443_rc" -eq 0 ] || valid=0
   local xcfg="${BASE}/usr/local/etc/xray/config.json"; [ -n "$BASE" ] || xcfg="/usr/local/etc/xray/config.json"
   if [ -f "$xcfg" ]; then
     if command -v jq >/dev/null 2>&1; then jq . "$xcfg" >/dev/null 2>&1 || valid=0; else python3 -m json.tool "$xcfg" >/dev/null 2>&1 || valid=0; fi
@@ -14430,6 +14462,9 @@ PYPY
       local bin="xray"; [ -x "${BASE}/usr/local/bin/xray" ] && bin="${BASE}/usr/local/bin/xray"
       "$bin" run -test -config "$xcfg" >/dev/null 2>&1 || valid=0
     fi
+  fi
+  if [ -z "$BASE" ] && command -v nginx >/dev/null 2>&1; then
+    nginx -t >/dev/null 2>&1 || { nginx -t 2>&1 | tail -n 5; valid=0; }
   fi
   if [ "$valid" -eq 0 ]; then
     echo "Validasi gagal, rollback"
@@ -18444,7 +18479,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.28"
+_mt_version="v26.12.28a"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
@@ -20130,7 +20165,32 @@ apply_grpc_h2_route() {
 # `ssl;` + satu `http2 on;` per server block. Blok 9443 tidak punya `http2` jadi
 # tidak tersentuh, dan file yang sudah bersih tidak berubah.
 normalize_http2() {
-  [ "$H2_STYLE" = "on" ] || { ok "http2 gaya lama (nginx < 1.25.1) - tidak perlu normalisasi"; return 1; }
+  if [ "$H2_STYLE" != "on" ]; then
+    # nginx < 1.25.1: direktif `http2 on;` tidak dikenal (mis. hasil restore
+    # backup dari VPS ber-nginx baru). Ubah ke gaya lama `listen ... ssl http2;`,
+    # kecuali 9443 (WS sengaja tanpa http2).
+    if ! grep -qE '^[[:space:]]*http2[[:space:]]+on;' "$SITE_CONF" 2>/dev/null; then
+      ok "http2 gaya lama (nginx < 1.25.1) - tidak perlu normalisasi"; return 1
+    fi
+    plan_change "$SITE_CONF: 'http2 on;' -> 'listen ... ssl http2;' (nginx lama)"
+    [ "$DRY_RUN" -eq 1 ] && return 0
+    backup_file "$SITE_CONF"
+    local tmp; tmp=$(mktemp)
+    awk '
+      /^[[:space:]]*http2[[:space:]]+on;[[:space:]]*$/ { next }
+      {
+        line = $0
+        if (line ~ /^[[:space:]]*listen[^;]*ssl[^;]*;/ && line !~ /http2/ && line !~ /9443/) {
+          sub(/;[[:space:]]*$/, " http2;", line)
+        }
+        print line
+      }
+    ' "$SITE_CONF" > "$tmp" || { rm -f "$tmp"; warn "awk gagal - file tidak diubah"; return 1; }
+    grep -qE 'listen[^;]*ssl[[:space:]]+http2' "$tmp" || { rm -f "$tmp"; warn "hasil tanpa http2 inline - file tidak diubah"; return 1; }
+    mv -f "$tmp" "$SITE_CONF" || { rm -f "$tmp"; warn "mv gagal - file tidak diubah"; return 1; }
+    CHANGED=1
+    return 0
+  fi
   grep -qE 'listen[^;]*ssl[[:space:]]+http2' "$SITE_CONF" 2>/dev/null || { ok "tidak ada 'listen ... ssl http2' (skip)"; return 1; }
   plan_change "$SITE_CONF: 'listen ... ssl http2' -> 'listen ... ssl;' + 'http2 on;'"
   [ "$DRY_RUN" -eq 1 ] && return 0
