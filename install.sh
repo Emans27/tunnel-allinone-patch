@@ -3816,10 +3816,9 @@ show_menu() {
   _box_top
   _box_menu2 "1.) SSH"            "6.) FEATURES"
   _box_menu2 "2.) VMESS"          "7.) SET REDUCE/TIME"
-  _box_menu2 "3.) VLESS"          "8.) SET BRAND NAME"
-  _box_menu2 "4.) TROJAN"         "9.) CHECK SERVICES"
-  _box_menu2 "5.) SETUP BOT"      "x.) EXIT"
-  _box_menu2 "10.) LOGIN REPORT"  ""
+  _box_menu2 "3.) VLESS"          "8.) LOGIN REPORT"
+  _box_menu2 "4.) TROJAN"         "x.) EXIT"
+  _box_menu2 "5.) SETUP BOT"      ""
   _box_bottom
 }
 
@@ -3885,9 +3884,7 @@ dispatch() {
     5) setup_bot_stub;;
     6) bash "$BASE/menu/features.sh" 2>/dev/null || { echo -e "${RED}menu features belum ada${RESET}"; pause; };;
     7) bash "$BASE/features/lock_time.sh" 2>/dev/null || { echo -e "${YELLOW}lock_time belum ada${RESET}"; pause; };;
-    8) set_brand_name;;
-    9) check_services;;
-    10) if [ -x /opt/login-report/menu.sh ]; then
+    8) if [ -x /opt/login-report/menu.sh ]; then
           bash /opt/login-report/menu.sh || { echo -e "${RED}menu login-report error (rc=$?)${RESET}"; pause; }
         elif [ -x /etc/mytunnel/login-report/menu.sh ]; then
           # test mode: pakai path ber-prefix
@@ -3909,7 +3906,7 @@ while true; do
     show_status
     show_version
     show_menu
-    printf '%s' "${VALUE}Select From Options [1-10 or x] : ${RESET}"
+    printf '%s' "${VALUE}Select From Options [1-8 or x] : ${RESET}"
   )
   printf '%s' "$_frame"
   _plain=$(printf '%s\n' "$_frame" | sed 's/\x1b\[[0-9;]*m//g')
@@ -18609,7 +18606,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.28d"
+_mt_version="v26.12.28e"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')

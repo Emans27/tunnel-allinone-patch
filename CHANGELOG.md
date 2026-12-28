@@ -1,3 +1,10 @@
+## v26.12.28e — rapikan menu utama
+
+- Menu utama: hapus 8.) SET BRAND NAME dan 9.) CHECK SERVICES; LOGIN REPORT
+  kini 8, prompt pilihan [1-8 or x]. Fungsi internal tetap ada bila dibutuhkan.
+- Tidak ada perubahan pada SET REDUCE/TIME (LOCK_MIN) — dokumentasi ulang:
+  mengatur berapa menit akun terkunci karena limit IP sebelum auto-unlock.
+
 ## v26.12.28d — Edit Limit IP / Limit Bandwidth di menu VMess, VLESS, Trojan
 
 - Menu VMess/VLESS/Trojan ditambah 13.) Edit Limit IP, 14.) Edit Limit IP All,
