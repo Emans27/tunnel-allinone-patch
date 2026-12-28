@@ -2609,8 +2609,15 @@ validate_proto_user() {
 }
 
 validate_uuid() {
+  # Custom ID bebas (tidak wajib format UUID): cukup non-kosong, <=128,
+  # tanpa spasi/pipe/kutip/backslash agar aman di DB & link.
   local u="$1"
-  [[ "$u" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]
+  [ -n "$u" ] || return 1
+  [ "${#u}" -le 128 ] || return 1
+  [[ "$u" != *"|"* ]] || return 1
+  [[ "$u" != *[[:space:]]* ]] || return 1
+  [[ "$u" != *'"'* && "$u" != *'\\'* ]] || return 1
+  return 0
 }
 
 gen_uuid() {
@@ -2727,7 +2734,7 @@ proto_create() {
   case "$proto" in vmess|vless|trojan) ;; *) echo -e "${RED}proto invalid${RESET}" >&2; return 2;; esac
   if ! validate_proto_user "$user"; then echo -e "${RED}Username tidak valid (a-z0-9_ 3-16)${RESET}" >&2; return 2; fi
   if proto_exists "$proto" "$user" >/dev/null 2>&1; then echo -e "${RED}User sudah ada di $proto${RESET}" >&2; return 2; fi
-  case "$proto" in vmess|vless) if ! validate_uuid "$id"; then echo -e "${RED}UUID tidak valid${RESET}" >&2; return 2; fi;; esac
+  case "$proto" in vmess|vless) if ! validate_uuid "$id"; then echo -e "${RED}ID tidak valid${RESET}" >&2; return 2; fi;; esac
   [[ "$days" =~ ^[0-9]+$ ]] || days=30; [ "$days" -lt 1 ] && days=1; [ "$days" -gt 3650 ] && days=3650
   [[ "$limit_ip" =~ ^[0-9]+$ ]] || limit_ip=0
   [[ "$quota_gb" =~ ^[0-9]+$ ]] || quota_gb=0
@@ -2817,7 +2824,7 @@ _expiry_date_from_base() {
 
 proto_set_id() {
   local proto="$1" user="$2" new_id="$3"
-  case "$proto" in vmess|vless) if ! validate_uuid "$new_id"; then echo -e "${RED}UUID tidak valid${RESET}" >&2; return 2; fi;; trojan) [ -z "$new_id" ] && { echo -e "${RED}Password kosong${RESET}" >&2; return 2; };; esac
+  case "$proto" in vmess|vless) if ! validate_uuid "$new_id"; then echo -e "${RED}ID tidak valid${RESET}" >&2; return 2; fi;; trojan) [ -z "$new_id" ] && { echo -e "${RED}Password kosong${RESET}" >&2; return 2; };; esac
   if ! proto_exists "$proto" "$user"; then echo -e "${RED}User tidak ada${RESET}" >&2; return 1; fi
   local old_status; old_status=$(proto_get_field "$proto" "$user" 7)
   # remove old from xray
@@ -2885,6 +2892,7 @@ gen_links() {
   local proto="$1" user="$2"
   local id expiry domain
   id=$(proto_get_field "$proto" "$user" 2)
+  local id_enc; id_enc=$(_urlencode "$id")
   expiry=$(proto_get_field "$proto" "$user" 3)
   domain=$(_get_domain)
   [ -z "$id" ] && { echo -e "${RED}User tidak ada${RESET}" >&2; return 1; }
@@ -2923,18 +2931,18 @@ gen_links() {
       echo "vmess://$b64"
       ;;
     vless)
-      echo "vless://${id}@${domain}:${tls_port}?path=/vless&security=tls&encryption=none&host=${domain}&type=ws&sni=${domain}#${user}"
-      echo "vless://${id}@${domain}:${nontls_port}?path=/vless&security=none&encryption=none&host=${domain}&type=ws#${user}"
-      echo "vless://${id}@${domain}:${tls_port}?mode=gun&security=tls&encryption=none&type=grpc&serviceName=vless&sni=${domain}#${user}"
-      echo "vless://${id}@${domain}:${tls_port}?path=/upvless&security=tls&encryption=none&host=${domain}&type=httpupgrade&sni=${domain}#${user}"
-      echo "vless://${id}@${domain}:${nontls_port}?path=/upvless&security=none&encryption=none&host=${domain}&type=httpupgrade#${user}"
-      echo "vless://${id}@${domain}:${tls_port}?path=${xh_path}&security=tls&encryption=none&host=${domain}&type=xhttp&sni=${domain}#${user}"
+      echo "vless://${id_enc}@${domain}:${tls_port}?path=/vless&security=tls&encryption=none&host=${domain}&type=ws&sni=${domain}#${user}"
+      echo "vless://${id_enc}@${domain}:${nontls_port}?path=/vless&security=none&encryption=none&host=${domain}&type=ws#${user}"
+      echo "vless://${id_enc}@${domain}:${tls_port}?mode=gun&security=tls&encryption=none&type=grpc&serviceName=vless&sni=${domain}#${user}"
+      echo "vless://${id_enc}@${domain}:${tls_port}?path=/upvless&security=tls&encryption=none&host=${domain}&type=httpupgrade&sni=${domain}#${user}"
+      echo "vless://${id_enc}@${domain}:${nontls_port}?path=/upvless&security=none&encryption=none&host=${domain}&type=httpupgrade#${user}"
+      echo "vless://${id_enc}@${domain}:${tls_port}?path=${xh_path}&security=tls&encryption=none&host=${domain}&type=xhttp&sni=${domain}#${user}"
       ;;
     trojan)
-      echo "trojan://${id}@${domain}:${tls_port}?path=/trojan&security=tls&host=${domain}&type=ws&sni=${domain}#${user}"
-      echo "trojan://${id}@${domain}:${tls_port}?mode=gun&security=tls&type=grpc&serviceName=trojan&sni=${domain}#${user}"
-      echo "trojan://${id}@${domain}:${tls_port}?path=/uptrojan&security=tls&host=${domain}&type=httpupgrade&sni=${domain}#${user}"
-      echo "trojan://${id}@${domain}:${tls_port}?path=${xh_path}&security=tls&host=${domain}&type=xhttp&sni=${domain}#${user}"
+      echo "trojan://${id_enc}@${domain}:${tls_port}?path=/trojan&security=tls&host=${domain}&type=ws&sni=${domain}#${user}"
+      echo "trojan://${id_enc}@${domain}:${tls_port}?mode=gun&security=tls&type=grpc&serviceName=trojan&sni=${domain}#${user}"
+      echo "trojan://${id_enc}@${domain}:${tls_port}?path=/uptrojan&security=tls&host=${domain}&type=httpupgrade&sni=${domain}#${user}"
+      echo "trojan://${id_enc}@${domain}:${tls_port}?path=${xh_path}&security=tls&host=${domain}&type=xhttp&sni=${domain}#${user}"
       ;;
   esac
 }
@@ -4620,7 +4628,7 @@ do_create_custom() {
     printf "${CYAN}%-18s: ${RESET}" "UUID"
     read -r id || { echo -e "${RED}Dibatalkan${RESET}"; return 2; }
     if [ -z "$id" ]; then echo -e "${RED}UUID tidak boleh kosong${RESET}"; continue; fi
-    if ! validate_uuid "$id" 2>/dev/null; then echo -e "${RED}UUID tidak valid (format 8-4-4-4-12 hex)${RESET}"; continue; fi
+    if ! validate_uuid "$id" 2>/dev/null; then echo -e "${RED}ID tidak valid (bebas diisi, tanpa spasi / | / kutip)${RESET}"; continue; fi
     break
   done
   while true; do
@@ -4768,7 +4776,7 @@ do_modify() {
   echo -ne "${CYAN}UUID baru: ${RESET}"
   read -r nid
   [ -z "$nid" ] && { echo -e "${RED}UUID kosong${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; }
-  if ! validate_uuid "$nid" 2>/dev/null; then echo -e "${RED}UUID tidak valid${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; fi
+  if ! validate_uuid "$nid" 2>/dev/null; then echo -e "${RED}ID tidak valid${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; fi
   proto_set_id "$PROTO" "$user" "$nid" 2>&1
   echo -ne "${GREY}Enter...${RESET}"; read -r _
 }
@@ -5183,7 +5191,7 @@ do_create_custom() {
     printf "${CYAN}%-18s: ${RESET}" "UUID"
     read -r id || { echo -e "${RED}Dibatalkan${RESET}"; return 2; }
     if [ -z "$id" ]; then echo -e "${RED}UUID tidak boleh kosong${RESET}"; continue; fi
-    if ! validate_uuid "$id" 2>/dev/null; then echo -e "${RED}UUID tidak valid (format 8-4-4-4-12 hex)${RESET}"; continue; fi
+    if ! validate_uuid "$id" 2>/dev/null; then echo -e "${RED}ID tidak valid (bebas diisi, tanpa spasi / | / kutip)${RESET}"; continue; fi
     break
   done
   while true; do
@@ -5331,7 +5339,7 @@ do_modify() {
   echo -ne "${CYAN}UUID baru: ${RESET}"
   read -r nid
   [ -z "$nid" ] && { echo -e "${RED}UUID kosong${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; }
-  if ! validate_uuid "$nid" 2>/dev/null; then echo -e "${RED}UUID tidak valid${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; fi
+  if ! validate_uuid "$nid" 2>/dev/null; then echo -e "${RED}ID tidak valid${RESET}"; echo -ne "${GREY}Enter...${RESET}"; read -r _; return 0; fi
   proto_set_id "$PROTO" "$user" "$nid" 2>&1
   echo -ne "${GREY}Enter...${RESET}"; read -r _
 }
@@ -18494,7 +18502,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.28b"
+_mt_version="v26.12.28c"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')

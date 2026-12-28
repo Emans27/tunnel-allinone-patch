@@ -1,3 +1,11 @@
+## v26.12.28c — Create custom ID bebas (tidak wajib UUID)
+
+- VMess/VLESS `Create [Custom UUID]` sekarang menerima ID bebas seperti `uyeh`
+  (Xray menerima dan melayani koneksi dengan ID non-UUID; sudah diuji).
+  Hanya ditolak bila kosong, lebih dari 128 karakter, atau mengandung spasi,
+  `|`, kutip, atau backslash.
+- ID di link VLESS/Trojan di-URL-encode agar karakter khusus tidak merusak link.
+
 ## v26.12.28b — Create [Custom UUID] kirim notifikasi ke bot
 
 - Menu VMess/VLESS/Trojan `Create [Custom UUID]` kini mengirim detail akun ke
