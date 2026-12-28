@@ -1,3 +1,20 @@
+## v2026.12.28 — install ulang: final 443 mengenali proxystrip 4443 -> stunnel 4444
+
+- `configure-final-443.sh` menerima arsitektur baru (`mytunnel-proxystrip` di
+  4443 -> stunnel 4444) selain stunnel langsung di 443/4443, dan me-restart
+  `mytunnel-stunnel`/`mytunnel-proxystrip` (bukan hanya `stunnel4`).
+- `apply_stunnel_port` mempertahankan posisi stunnel sesuai arsitektur
+  (4444 bila proxystrip ada, 4443 bila tidak).
+- Perbaikan bug fresh-install: heredoc blok stream mengekspansi
+  `$proxy_protocol_addr`/`$cf_ip` di komentar saat `set -u` sehingga blok
+  stream batal ditulis dan port 443 mati. Keduanya kini di-escape.
+- `setup/nginx.sh` tidak lagi memanggil final-443 di tahap [9/13] sebelum stunnel
+  terpasang (ditunda sampai [9d/13]).
+- `verify.sh`: uji SSH-TLS membaca banner `SSH-2.0` melalui 4443
+  (proxy/stunnel), bukan sekadar cek port terbuka.
+- Installer membuat/menyalakan `mytunnel-bot.service` bila `config/bot.conf`
+  sudah berisi token + admin (mis. saat upgrade/reinstall).
+
 ## v2026.12.27 — kuota & limit IP Xray benar-benar mengunci; bot, laporan, logrotate
 
 - Kuota Xray: akun yang kuotanya habis tidak lagi dibuka otomatis oleh

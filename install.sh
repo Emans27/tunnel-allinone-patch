@@ -8392,7 +8392,9 @@ main() {
   # final-443 di sini agar idempotent & selalu konsisten.
   _f443="${BASE:-/root}/configure-final-443.sh"
   [ -f "$_f443" ] || _f443="/root/configure-final-443.sh"
-  if [ -f "$_f443" ]; then
+  if [ ! -f "${BASE:+$BASE}/etc/stunnel/stunnel.conf" ]; then
+    echo -e "${CYAN}[nginx] Route 443 ditunda: stunnel belum terpasang (tahap 9b)${RESET}" | tee -a "$LOG" 2>/dev/null || true
+  elif [ -f "$_f443" ]; then
     echo -e "${CYAN}[nginx] Pasang ulang route 443 (8444 gRPC/h2 + 9443 WS)...${RESET}" | tee -a "$LOG" 2>/dev/null || true
     bash "$_f443" 2>&1 | tee -a "$LOG" | tail -n 8 || \
       echo -e "${YELLOW}Route 443 gagal dipasang; jalankan manual: bash $_f443${RESET}" | tee -a "$LOG" 2>/dev/null || true
@@ -18440,7 +18442,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v2026.12.27"
+_mt_version="v2026.12.28"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
@@ -19762,22 +19764,23 @@ if command -v curl >/dev/null 2>&1; then
   if [ "$code" = "101" ]; then p "SSH-WS /ssh-ws = 101"
   else f "SSH-WS /ssh-ws = ${code:-none} (harus 101)" "cek location /ssh-ws di mytunnel-locations.inc + 10004"; fi
 fi
-# SSH-TLS: arsitektur final-443 memakai stunnel 127.0.0.1:4443 yang
-# menjadi backend default nginx stream :443 (lihat /etc/nginx/nginx.conf:
-# map $tls443_backend default 127.0.0.1:4443 -> stunnel -> 1443 -> SSH :22).
-# Port :444 adalah warisan lama dan TIDAK lagi dipakai, tapi tetap diterima
-# sebagai fallback untuk VPS yang belum bermigrasi.
+# SSH-TLS: arsitektur final-443 memakai 127.0.0.1:4443 sebagai backend default
+# nginx stream :443. Di 4443 bisa stunnel langsung (arsitektur lama) atau
+# mytunnel-proxystrip yang meneruskan ke stunnel 4444 (arsitektur baru).
 SSH_TLS_PORT="${SSH_TLS_PORT:-4443}"
 _tls_ok=0
-if timeout 5 bash -c "echo > /dev/tcp/127.0.0.1/${SSH_TLS_PORT}" 2>/dev/null; then
-  p "SSH-TLS :${SSH_TLS_PORT} terbuka (stunnel -> 1443 -> SSH)"
-  _tls_ok=1
-elif timeout 5 bash -c "echo > /dev/tcp/127.0.0.1/444" 2>/dev/null; then
-  p "SSH-TLS :444 terbuka (legacy)"
+if command -v openssl >/dev/null 2>&1; then
+  _tls_banner="$(timeout 8 openssl s_client -connect "127.0.0.1:${SSH_TLS_PORT}" -quiet </dev/null 2>/dev/null | head -c 8 || true)"
+  case "$_tls_banner" in
+    SSH-2.0*) p "SSH-TLS :${SSH_TLS_PORT} menjawab SSH-2.0 (proxy/stunnel -> 1443 -> SSH)"; _tls_ok=1 ;;
+  esac
+fi
+if [ "$_tls_ok" -eq 0 ] && timeout 5 bash -c "echo > /dev/tcp/127.0.0.1/${SSH_TLS_PORT}" 2>/dev/null; then
+  p "SSH-TLS :${SSH_TLS_PORT} terbuka (banner tidak terbaca)"
   _tls_ok=1
 fi
 if [ "$_tls_ok" -eq 0 ]; then
-  f "SSH-TLS :${SSH_TLS_PORT} tertutup" "systemctl status stunnel4; systemctl restart stunnel4; cek map default di nginx.conf -> 4443"
+  f "SSH-TLS :${SSH_TLS_PORT} gagal (tidak ada banner SSH-2.0)" "systemctl status mytunnel-stunnel mytunnel-proxystrip; journalctl -u mytunnel-stunnel -n 20; cek map default di nginx.conf -> 4443"
 fi
 if timeout 5 bash -c "echo > /dev/tcp/127.0.0.1/22" 2>/dev/null; then p "SSH :22 terbuka"
 else _r "${YELLOW}SKIP${RESET}  SSH :22 (open-ssh mungkin di port lain)"; fi
@@ -19960,11 +19963,29 @@ check_prereq() {
   [ -f "$SITE_CONF" ] || die "$SITE_CONF tidak ada (nginx belum dikonfigurasi mytunnel?)"
   [ -f "$STUNNEL_CONF" ] || die "$STUNNEL_CONF tidak ada (stunnel belum terpasang?)"
 
-  if ! grep -qE '^accept[[:space:]]*=[[:space:]]*(0\.0\.0\.0:443|127\.0\.0\.1:443)' "$STUNNEL_CONF" \
-     && ! grep -qE '^accept[[:space:]]*=[[:space:]]*127\.0\.0\.1:4443' "$STUNNEL_CONF"; then
-    die "stunnel tidak listen di 443 maupun 4443 — arsitektur tidak dikenali, hentikan"
+  local st_accept=""
+  if grep -qE '^accept[[:space:]]*=[[:space:]]*(0\.0\.0\.0:443|127\.0\.0\.1:443)' "$STUNNEL_CONF"; then
+    st_accept=443
+  elif grep -qE '^accept[[:space:]]*=[[:space:]]*127\.0\.0\.1:4443' "$STUNNEL_CONF"; then
+    st_accept=4443
+  elif grep -qE '^accept[[:space:]]*=[[:space:]]*127\.0\.0\.1:4444' "$STUNNEL_CONF"; then
+    st_accept=4444
   fi
-  ok "stunnel dikenali (443 lama atau 4443 sudah final)"
+  if [ -z "$st_accept" ]; then
+    die "stunnel tidak listen di 443/4443/4444 — arsitektur tidak dikenali, hentikan (cek $STUNNEL_CONF)"
+  fi
+  if [ "$st_accept" = 4444 ]; then
+    # arsitektur proxystrip: nginx stream -> proxystrip 4443 -> stunnel 4444.
+    # 4443 WAJIB dipegang proxystrip; tanpa itu PROXY protocol mematikan TLS.
+    if ! ss -tln 2>/dev/null | grep -qE '127\.0\.0\.1:4443[[:space:]]'; then
+      die "stunnel di 4444 tetapi proxystrip 4443 tidak listen (cek: systemctl status mytunnel-proxystrip)"
+    fi
+    ok "stunnel dikenali (proxystrip 4443 -> stunnel 4444)"
+  elif [ "$st_accept" = 4443 ]; then
+    ok "stunnel dikenali (4443 final)"
+  else
+    ok "stunnel dikenali (443 lama)"
+  fi
 
   if systemctl cat mytunnel-tlsmux.service >/dev/null 2>&1; then
     ok "mytunnel-tlsmux terdaftar"
@@ -20038,7 +20059,7 @@ stream {
         listen 443;
         ssl_preread on;
         # PROXY protocol dikirim ke backend supaya real-IP klien sampai ke
-        # nginx 8444/9443 (variabel $proxy_protocol_addr -> $cf_ip -> header
+        # nginx 8444/9443 (variabel \$proxy_protocol_addr -> \$cf_ip -> header
         # X-Forwarded-For ke Xray = IP aktif benar di menu & laporan).
         # stunnel 4443 TIDAK paham PROXY: di depannya ada mytunnel-proxystrip
         # (4443 -> 4444) yang menelan baris PROXY lalu meneruskan sisanya.
@@ -20365,18 +20386,36 @@ PY
 }
 
 apply_stunnel_port() {
-  if grep -qE '^accept[[:space:]]*=[[:space:]]*127\.0\.0\.1:4443' "$STUNNEL_CONF"; then
-    ok "stunnel sudah di 127.0.0.1:${STUNNEL_LEGACY_PORT} (skip)"
+  # port stunnel aktual: 4444 bila proxystrip terpasang (4443 -> 4444),
+  # kalau tidak (arsitektur lama) tetap 4443 langsung.
+  local want="${STUNNEL_LEGACY_PORT}"
+  if [ -x /usr/local/bin/mytunnel-proxystrip.py ] || systemctl cat mytunnel-proxystrip.service >/dev/null 2>&1; then
+    want="4444"
+  fi
+  if grep -qE "^accept[[:space:]]*=[[:space:]]*127\.0\.0\.1:${want}([[:space:]]|$)" "$STUNNEL_CONF"; then
+    ok "stunnel sudah di 127.0.0.1:${want} (skip)"
     return 1
   fi
-  plan_change "$STUNNEL_CONF: accept 0.0.0.0:443 -> 127.0.0.1:${STUNNEL_LEGACY_PORT}"
+  plan_change "$STUNNEL_CONF: accept -> 127.0.0.1:${want}"
   [ "$DRY_RUN" -eq 1 ] && return 0
   backup_file "$STUNNEL_CONF"
-  sed -i -E "s|^accept[[:space:]]*=[[:space:]]*0\.0\.0\.0:443|accept = 127.0.0.1:${STUNNEL_LEGACY_PORT}|" "$STUNNEL_CONF"
-  grep -qE "^accept[[:space:]]*=[[:space:]]*127\.0\.0\.1:${STUNNEL_LEGACY_PORT}" "$STUNNEL_CONF" \
+  sed -i -E "s|^accept[[:space:]]*=[[:space:]]*(0\.0\.0\.0:443|127\.0\.0\.1:443|127\.0\.0\.1:4443|127\.0\.0\.1:4444).*|accept = 127.0.0.1:${want}|" "$STUNNEL_CONF"
+  grep -qE "^accept[[:space:]]*=[[:space:]]*127\.0\.0\.1:${want}([[:space:]]|$)" "$STUNNEL_CONF" \
     || die "gagal mengubah accept stunnel"
   CHANGED=1
   return 0
+}
+
+# restart stunnel (unit mytunnel-stunnel bila ada, atau stunnel4 SysV) + proxystrip
+_restart_legacy_backends() {
+  if systemctl cat mytunnel-stunnel.service >/dev/null 2>&1; then
+    systemctl restart mytunnel-stunnel && ok "mytunnel-stunnel restart" || warn "mytunnel-stunnel gagal restart"
+  elif systemctl list-unit-files 2>/dev/null | grep -q '^stunnel4'; then
+    systemctl restart stunnel4 && ok "stunnel4 restart" || warn "stunnel4 gagal restart"
+  fi
+  if systemctl cat mytunnel-proxystrip.service >/dev/null 2>&1; then
+    systemctl restart mytunnel-proxystrip && ok "mytunnel-proxystrip restart" || warn "mytunnel-proxystrip gagal restart"
+  fi
 }
 
 apply_sysctl_conntrack() {
@@ -20407,10 +20446,7 @@ reload_services() {
   systemctl reload nginx
   ok "nginx reload"
 
-  if systemctl list-unit-files 2>/dev/null | grep -q '^stunnel4'; then
-    systemctl restart stunnel4
-    ok "stunnel4 restart"
-  fi
+  _restart_legacy_backends
   if [ -f "$SYSCTL_CONF" ]; then
     sysctl --system >/dev/null 2>&1 || true
     ok "sysctl dimuat"
@@ -20426,7 +20462,10 @@ verify_state() {
   cnt=$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo '?')
   max=$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null || echo '?')
   say "  443 ${listener} listener | worker_tuning ${n} | conntrack ${cnt}/${max}"
-  say "  nginx=$(systemctl is-active nginx 2>/dev/null) stunnel4=$(systemctl is-active stunnel4 2>/dev/null)"
+  local _st _ps
+  _st=$(systemctl is-active mytunnel-stunnel 2>/dev/null || systemctl is-active stunnel4 2>/dev/null || true)
+  _ps=$(systemctl is-active mytunnel-proxystrip 2>/dev/null || echo '-')
+  say "  nginx=$(systemctl is-active nginx 2>/dev/null) stunnel=${_st:-?} proxystrip=${_ps:--}"
 }
 
 do_rollback() {
@@ -20451,7 +20490,7 @@ do_rollback() {
   fi
   nginx -t >/dev/null 2>&1 && systemctl reload nginx && ok "nginx reload setelah rollback" \
     || warn "nginx -t gagal setelah rollback, periksa manual"
-  systemctl restart stunnel4 2>/dev/null && ok "stunnel4 restart" || true
+  _restart_legacy_backends
   say "${GREEN}Rollback selesai.${RESET} Hapus $SYSCTL_CONF manual jika ingin reset conntrack."
 }
 
@@ -20776,6 +20815,35 @@ CRON_EOF2
 fi
 echo -e "${GREEN}Crontab mytunnel dipasang: $CRON_FILE${RESET}"
 _log "cron installed"
+
+# Bot Telegram: buat/refresh unit bila bot.conf sudah berisi token + admin.
+# bot.conf dibuat lewat menu (SETUP BOT); reinstall tidak menghapusnya.
+if [ -z "$BASE" ] && [ -f "$ETC/config/bot.conf" ]; then
+  # shellcheck disable=SC1090
+  . "$ETC/config/bot.conf" 2>/dev/null || true
+  if [ -n "${BOT_TOKEN:-}" ] && [ -n "${ADMIN_ID:-}" ]; then
+    cat > /etc/systemd/system/mytunnel-bot.service << 'BOTUNIT_EOF'
+[Unit]
+Description=mytunnel Telegram Bot
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/bin/bash /etc/mytunnel/bot/bot.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+BOTUNIT_EOF
+    chmod 644 /etc/systemd/system/mytunnel-bot.service 2>/dev/null || true
+    systemctl daemon-reload 2>/dev/null || true
+    systemctl enable mytunnel-bot >/dev/null 2>&1 || true
+    systemctl restart mytunnel-bot >/dev/null 2>&1 || systemctl start mytunnel-bot >/dev/null 2>&1 || true
+    echo -e "  ${GREEN}✓ bot Telegram: service mytunnel-bot aktif${RESET}"
+  fi
+  unset BOT_TOKEN ADMIN_ID
+fi
 
 echo ""
 echo ""
