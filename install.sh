@@ -6257,6 +6257,8 @@ CFEOF
   chmod 600 "$CONF" 2>/dev/null || true
   echo -e "${GREEN}Disimpan: $CONF (600) token $(ah_mask_token "$tok") admin $adm${RESET}"
   ah_log "bot config set admin $adm token $(ah_mask_token "$tok")"
+  # config tersimpan = bot harus langsung hidup (penting setelah rebuild/restore)
+  bot_enable >/dev/null 2>&1 || true
   echo -ne "Tes kirim sekarang? [y/N]: "
   local a; read -r a
   if [[ "$a" =~ ^[Yy]$ ]]; then bot_test_send; fi
@@ -18442,7 +18444,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v2026.12.28"
+_mt_version="v26.12.28"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')

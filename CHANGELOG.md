@@ -1,4 +1,8 @@
-## v2026.12.28 — install ulang: final 443 mengenali proxystrip 4443 -> stunnel 4444
+## v26.12.28 — install ulang: final 443 mengenali proxystrip 4443 -> stunnel 4444
+
+- Format versi kini `vYY.MM.DD` (`v26.12.28`), menggantikan `v2026.12.28`.
+- SETUP BOT menyimpan config sekaligus membuat + menyalakan `mytunnel-bot.service`,
+  sehingga setelah rebuild bot langsung polling dan restore via Telegram berfungsi.
 
 - `configure-final-443.sh` menerima arsitektur baru (`mytunnel-proxystrip` di
   4443 -> stunnel 4444) selain stunnel langsung di 443/4443, dan me-restart
