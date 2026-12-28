@@ -4647,6 +4647,11 @@ do_create_custom() {
   if proto_create "$PROTO" "$user" "$id" "$days" "$limit_ip" "$quota" 2>&1; then
     echo ""
     print_proto_account_info "$PROTO" "$user" 2>/dev/null || gen_links "$PROTO" "$user" 2>/dev/null || true
+    # notify Telegram admin (custom create sebelumnya tidak mengirim notifikasi)
+    if declare -f ah_notify_admin >/dev/null 2>&1; then
+      _ntf=$(print_proto_account_info "$PROTO" "$user" 2>/dev/null || gen_links "$PROTO" "$user" 2>/dev/null || echo "$PROTO $user dibuat")
+      ah_notify_admin_mono "$_ntf" 2>/dev/null || true
+    fi
   else
     echo -e "${RED}Gagal buat $user${RESET}"
   fi
@@ -5205,6 +5210,11 @@ do_create_custom() {
   if proto_create "$PROTO" "$user" "$id" "$days" "$limit_ip" "$quota" 2>&1; then
     echo ""
     print_proto_account_info "$PROTO" "$user" 2>/dev/null || gen_links "$PROTO" "$user" 2>/dev/null || true
+    # notify Telegram admin (custom create sebelumnya tidak mengirim notifikasi)
+    if declare -f ah_notify_admin >/dev/null 2>&1; then
+      _ntf=$(print_proto_account_info "$PROTO" "$user" 2>/dev/null || gen_links "$PROTO" "$user" 2>/dev/null || echo "$PROTO $user dibuat")
+      ah_notify_admin_mono "$_ntf" 2>/dev/null || true
+    fi
   else
     echo -e "${RED}Gagal buat $user${RESET}"
   fi
@@ -5763,6 +5773,11 @@ do_create_custom() {
   if proto_create "$PROTO" "$user" "$id" "$days" "$limit_ip" "$quota" 2>&1; then
     echo ""
     print_proto_account_info "$PROTO" "$user" 2>/dev/null || gen_links "$PROTO" "$user" 2>/dev/null || true
+    # notify Telegram admin (custom create sebelumnya tidak mengirim notifikasi)
+    if declare -f ah_notify_admin >/dev/null 2>&1; then
+      _ntf=$(print_proto_account_info "$PROTO" "$user" 2>/dev/null || gen_links "$PROTO" "$user" 2>/dev/null || echo "$PROTO $user dibuat")
+      ah_notify_admin_mono "$_ntf" 2>/dev/null || true
+    fi
   else
     echo -e "${RED}Gagal buat $user${RESET}"
   fi
@@ -18479,7 +18494,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.28a"
+_mt_version="v26.12.28b"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')

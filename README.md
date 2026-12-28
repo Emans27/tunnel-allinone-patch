@@ -1,6 +1,6 @@
 # tunnel-allinone-patch
 
-Versi **v26.12.28a**
+Versi **v26.12.28b**
 
 ## Instalasi
 

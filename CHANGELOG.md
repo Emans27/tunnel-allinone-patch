@@ -1,3 +1,10 @@
+## v26.12.28b — Create [Custom UUID] kirim notifikasi ke bot
+
+- Menu VMess/VLESS/Trojan `Create [Custom UUID]` kini mengirim detail akun ke
+  bot Telegram (sebelumnya `do_create_custom` tidak memanggil notifikasi).
+- Akun custom tetap dibuat lewat `proto_create` -> client masuk semua inbound,
+  config divalidasi, `xray_reload` selalu restart agar akun langsung bisa konek.
+
 ## v26.12.28a — restore via bot: user Linux & client Xray dibuat ulang
 
 - Bot restore kini menjalankan `accounts.py restore` setelah ekstrak: user Linux
