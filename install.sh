@@ -14932,211 +14932,508 @@ __EMBED_EOF__
 chmod 755 "$ETC/advanced/warp.sh"
 cat > "$ETC/advanced/routing.sh" << '__EMBED_EOF__'
 #!/bin/bash
-# mytunnel advanced/routing.sh - Xray Routing (outbounds + rules)
+# mytunnel advanced/routing.sh - Xray Routing OutBounds (VMESS/VLESS/TROJAN)
 # shellcheck disable=SC1091,SC1090,SC2154
+
+# ===== VARIABEL MUDAH DISESUAIKAN =====
+# XRAY_CONFIG default /etc/xray/config.json; stack ini memakai
+# /usr/local/etc/xray/config.json (fallback otomatis bila default tidak ada).
+XRAY_CONFIG="${XRAY_CONFIG:-/etc/xray/config.json}"
+if [ -n "${MYTUNNEL_PREFIX:-}" ]; then
+  [ -f "$MYTUNNEL_PREFIX/usr/local/etc/xray/config.json" ] && XRAY_CONFIG="$MYTUNNEL_PREFIX/usr/local/etc/xray/config.json"
+else
+  [ -f "$XRAY_CONFIG" ] || XRAY_CONFIG="/usr/local/etc/xray/config.json"
+fi
+BACKUP_DIR="${BACKUP_DIR:-/etc/xray/backup}"
+# Mapping inboundTag untuk tiap protokol (mudah disesuaikan)
+declare -A PROTO_INBOUNDS=(
+  [VMESS]="vmess-ws vmess-grpc vmess-hu vmess-xh"
+  [VLESS]="vless-ws vless-grpc vless-hu vless-xh"
+  [TROJAN]="trojan-ws trojan-grpc trojan-hu trojan-xh"
+)
+declare -A PROTO_KEY=( [VMESS]=vmess [VLESS]=vless [TROJAN]=trojan )
+# =====================================
+
 MYTUNNEL_PREFIX="${MYTUNNEL_PREFIX:-}"
 if [ -n "$MYTUNNEL_PREFIX" ]; then BASE="$MYTUNNEL_PREFIX/etc/mytunnel"; else BASE="/etc/mytunnel"; fi
-XRAY_ETC="${MYTUNNEL_PREFIX:-}/usr/local/etc/xray"
-[ -z "$MYTUNNEL_PREFIX" ] && XRAY_ETC="/usr/local/etc/xray"
-XRAY_CFG="$XRAY_ETC/config.json"
 for f in "$BASE/lib/colors.sh" "$BASE/lib/helpers.sh" "$BASE/lib/advanced_helpers.sh"; do [ -f "$f" ] && . "$f" 2>/dev/null || true; done
 
-routing_outbounds(){
-  if ! command -v jq >/dev/null 2>&1; then echo -e "${RED}jq dibutuhkan${RESET}"; return 1; fi
-  [ -f "$XRAY_CFG" ] || { echo -e "${RED}Config tidak ada${RESET}"; return 1; }
-  echo -e "${CYAN}=== OUTBOUNDS ===${RESET}"
-  printf "%-16s %-12s\n" "TAG" "PROTOCOL"
-  echo "----------------------------------------" | cut -c1-40
-  jq -r '.outbounds[] | "\(.tag) \(.protocol)"' "$XRAY_CFG" 2>/dev/null | while read -r tag proto; do printf "%-16s %-12s\n" "$tag" "$proto"; done
+if ! command -v jq >/dev/null 2>&1; then
+  echo -e "${RED}jq dibutuhkan untuk Routing Xray${RESET}"
+  exit 1
+fi
+if [ ! -f "$XRAY_CONFIG" ]; then
+  echo -e "${RED}Config Xray tidak ditemukan: $XRAY_CONFIG${RESET}"
+  exit 1
+fi
+if [ -n "${MYTUNNEL_PREFIX:-}" ] && [ -x "$MYTUNNEL_PREFIX/usr/local/bin/xray" ]; then
+  XRAY_BIN="$MYTUNNEL_PREFIX/usr/local/bin/xray"
+elif command -v xray >/dev/null 2>&1; then
+  XRAY_BIN="$(command -v xray)"
+elif [ -x /usr/local/bin/xray ]; then
+  XRAY_BIN=/usr/local/bin/xray
+else
+  XRAY_BIN=""
+fi
+
+# Xray >= 26.6 menghapus tlsSettings.allowInsecure; probe sekali saat dibutuhkan.
+_AI_SUPPORTED=""
+_allow_insecure_supported() {
+  [ -n "$_AI_SUPPORTED" ] && return "$_AI_SUPPORTED"
+  [ -z "$XRAY_BIN" ] && { _AI_SUPPORTED=1; return 1; }
+  local p
+  p=$(mktemp 2>/dev/null) || { _AI_SUPPORTED=1; return 1; }
+  printf '%s\n' '{"log":{"loglevel":"none"},"outbounds":[{"tag":"probe","protocol":"vmess","settings":{"address":"127.0.0.1","port":443,"id":"11111111-2222-4333-8444-555555555555"},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"example.com","allowInsecure":true}}}]}' > "$p"
+  if "$XRAY_BIN" run -test -config "$p" >/dev/null 2>&1; then _AI_SUPPORTED=0; rm -f "$p"; return 0
+  else _AI_SUPPORTED=1; rm -f "$p"; return 1; fi
 }
 
-routing_rules(){
-  if ! command -v jq >/dev/null 2>&1; then echo -e "${RED}jq dibutuhkan${RESET}"; return 1; fi
-  echo -e "${CYAN}=== ROUTING RULES (max 60 kolom) ===${RESET}"
-  # header 60
-  echo "┌──────────────────────────────────────────────────────────┐"
-  printf "│ %-4s %-18s %-14s %-14s │\n" "#" "MATCH" "TYPE" "OUTBOUND"
-  echo "├──────────────────────────────────────────────────────────┤"
-  local i=0
-  jq -c '.routing.rules[]?' "$XRAY_CFG" 2>/dev/null | while IFS= read -r rule; do
-    i=$((i+1))
-    local ot dom ip prot
-    ot=$(echo "$rule" | jq -r '.outboundTag // "-"' 2>/dev/null | cut -c1-14)
-    dom=$(echo "$rule" | jq -r '(.domain // [] | join(",")) // "-"' 2>/dev/null | cut -c1-18)
-    [ "$dom" = "" ] && dom="-"
-    ip=$(echo "$rule" | jq -r '(.ip // [] | join(",")) // ""' 2>/dev/null | cut -c1-14)
-    prot=$(echo "$rule" | jq -r '(.protocol // [] | join(",")) // ""' 2>/dev/null | cut -c1-14)
-    local match="$dom"
-    [ -n "$ip" ] && [ "$ip" != "null" ] && match="$ip"
-    [ -n "$prot" ] && [ "$prot" != "null" ] && [ "$prot" != "" ] && match="$prot"
-    # inboundTag special
-    local itag
-    itag=$(echo "$rule" | jq -r '(.inboundTag // [] | join(",")) // ""' 2>/dev/null)
-    if [ -n "$itag" ] && [ "$itag" != "null" ] && [ "$itag" != "" ]; then match="in:$itag"; fi
-    match=$(echo "$match" | cut -c1-18)
-    local type
-    type=$(echo "$rule" | jq -r '.type // "field"' 2>/dev/null | cut -c1-14)
-    printf "│ %-4s %-18s %-14s %-14s │\n" "$i" "$match" "$type" "$ot"
-    if [ "$i" -ge 20 ]; then echo "│ ... (potong 20)                                          │"; break; fi
+pause_rt() { echo ""; read -rp " Tekan Enter..." _ 2>/dev/null || true; }
+_trim() {
+  local s="${1:-}"
+  s="${s#"${s%%[![:space:]]*}"}"; s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+_ask() { # promt wajib; hasil di REPLY_VAL
+  local prompt="$1" val
+  while :; do
+    printf '%s' "$prompt"
+    IFS= read -r val || return 1
+    val=$(_trim "$val")
+    [ -n "$val" ] || { echo -e "${RED}Tidak boleh kosong.${RESET}"; continue; }
+    REPLY_VAL="$val"; return 0
   done
-  echo "└──────────────────────────────────────────────────────────┘"
-  echo -e "${DIM}Prioritas: atas -> bawah (pertama cocok menang)${RESET}"
+}
+_ask_opt() { # prompt opsional dengan default
+  local prompt="$1" def="${2:-}" val
+  printf '%s' "$prompt"
+  IFS= read -r val || return 1
+  val=$(_trim "$val"); [ -n "$val" ] || val="$def"
+  REPLY_VAL="$val"; return 0
+}
+_badge() { printf '%s[ %s ]%s' "$BRAND" "$1" "$RESET"; }
+_box_title() {
+  echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
+  center_in_box "$1"
+  echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
 }
 
-routing_add_outbound(){
-  echo -ne "Tag outbound baru (a-z0-9_-): "
-  local tag; read -r tag
-  tag=$(echo "$tag" | tr -d ' \n')
-  [[ "$tag" =~ ^[a-z0-9_-]{1,16}$ ]] || { echo -e "${RED}Tag invalid${RESET}"; return 1; }
-  if jq -e --arg t "$tag" '.outbounds[] | select(.tag==$t)' "$XRAY_CFG" >/dev/null 2>&1; then echo -e "${RED}Tag sudah ada${RESET}"; return 1; fi
-  echo -ne "Protocol (freedom/blackhole/wireguard) [freedom]: "
-  local proto; read -r proto
-  proto=$(echo "$proto" | tr -d ' \n'); [ -z "$proto" ] && proto="freedom"
-  [[ "$proto" =~ ^(freedom|blackhole|wireguard)$ ]] || { echo -e "${RED}Protocol harus freedom/blackhole/wireguard${RESET}"; return 1; }
-  local bak tmp
-  bak=$(ah_backup_cfg "$XRAY_CFG")
-  tmp=$(mktemp)
-  jq --arg tag "$tag" --arg proto "$proto" '.outbounds += [{"protocol":$proto,"tag":$tag}]' "$XRAY_CFG" > "$tmp" 2>&1 || { echo -e "${RED}jq gagal${RESET}"; rm -f "$tmp"; return 1; }
-  cat "$tmp" > "$XRAY_CFG" 2>/dev/null || true; rm -f "$tmp" 2>/dev/null || true
-  if ! ah_xray_validate 2>&1; then echo -e "${RED}Validasi gagal, rollback${RESET}"; [ -n "$bak" ] && cp -a "$bak" "$XRAY_CFG" 2>/dev/null || true; return 1; fi
-  [ -z "$MYTUNNEL_PREFIX" ] && systemctl restart xray 2>/dev/null || true
-  echo -e "${GREEN}Outbound $tag ($proto) ditambahkan${RESET}"; ah_log "routing add outbound $tag"
+_backup_cfg() {
+  mkdir -p "$BACKUP_DIR" 2>/dev/null || return 1
+  local b="$BACKUP_DIR/config-$(date +%Y%m%d-%H%M%S).json"
+  cp -a "$XRAY_CONFIG" "$b" 2>/dev/null || return 1
+  chmod 600 "$b" 2>/dev/null || true
+  printf '%s' "$b"
 }
 
-routing_del_outbound(){
-  routing_outbounds
-  echo -ne "Tag yang dihapus: "
-  local tag; read -r tag
-  tag=$(echo "$tag" | tr -d ' \n')
-  [ -z "$tag" ] && { echo "Batal"; return; }
-  if [ "$tag" = "direct" ] || [ "$tag" = "api" ] || [ "$tag" = "blocked" ]; then echo -e "${RED}Tag sistem tidak boleh dihapus${RESET}"; return 1; fi
-  if ! jq -e --arg t "$tag" '.outbounds[] | select(.tag==$t)' "$XRAY_CFG" >/dev/null 2>&1; then echo -e "${RED}Tag tidak ada${RESET}"; return 1; fi
-  local bak tmp
-  bak=$(ah_backup_cfg "$XRAY_CFG")
-  tmp=$(mktemp)
-  jq --arg t "$tag" 'del(.outbounds[] | select(.tag==$t)) | .routing.rules |= map(select(.outboundTag != $t))' "$XRAY_CFG" > "$tmp" 2>&1 || { echo -e "${RED}jq gagal${RESET}"; rm -f "$tmp"; return 1; }
-  cat "$tmp" > "$XRAY_CFG" 2>/dev/null || true; rm -f "$tmp" 2>/dev/null || true
-  if ! ah_xray_validate 2>&1; then echo -e "${RED}Validasi gagal, rollback${RESET}"; [ -n "$bak" ] && cp -a "$bak" "$XRAY_CFG" 2>/dev/null || true; return 1; fi
-  [ -z "$MYTUNNEL_PREFIX" ] && systemctl restart xray 2>/dev/null || true
-  echo -e "${GREEN}Outbound $tag dihapus${RESET}"; ah_log "routing del outbound $tag"
-}
-
-routing_add_rule(){
-  echo -e "${CYAN}Tambah Rule Routing${RESET}"
-  echo -e "${DIM}Contoh: geosite:netflix -> warp | geosite:category-ads-all -> blocked | bittorrent -> blocked${RESET}"
-  routing_outbounds
-  echo -ne "Outbound tujuan: "
-  local ot; read -r ot
-  ot=$(echo "$ot" | tr -d ' \n')
-  [ -z "$ot" ] && { echo "Batal"; return; }
-  if ! jq -e --arg t "$ot" '.outbounds[] | select(.tag==$t)' "$XRAY_CFG" >/dev/null 2>&1; then echo -e "${RED}Outbound tidak ada${RESET}"; return 1; fi
-  echo -ne "Domain/geosite (kosongkan jika pakai IP/protocol) [geosite:category-ads-all]: "
-  local dom; read -r dom
-  dom=$(echo "$dom" | tr -d ' \n')
-  echo -ne "IP/CIDR (kosongkan jika tidak perlu): "
-  local ipc; read -r ipc
-  ipc=$(echo "$ipc" | tr -d ' \n')
-  echo -ne "Protocol (bittorrent/kosongkan): "
-  local prot; read -r prot
-  prot=$(echo "$prot" | tr -d ' \n')
-  if [ -z "$dom" ] && [ -z "$ipc" ] && [ -z "$prot" ]; then echo -e "${RED}Minimal isi satu: domain/ip/protocol${RESET}"; return 1; fi
-  local bak tmp
-  bak=$(ah_backup_cfg "$XRAY_CFG")
-  tmp=$(mktemp)
-  # build rule json via jq --arg
-  if [ -n "$dom" ] && [ -n "$ipc" ]; then
-    jq --arg ot "$ot" --arg dom "$dom" --arg ipc "$ipc" '.routing.rules += [{"type":"field","domain":[$dom],"ip":[$ipc],"outboundTag":$ot}]' "$XRAY_CFG" > "$tmp" 2>&1 || { echo -e "${RED}jq gagal${RESET}"; rm -f "$tmp"; return 1; }
-  elif [ -n "$dom" ] && [ -n "$prot" ]; then
-    jq --arg ot "$ot" --arg dom "$dom" --arg prot "$prot" '.routing.rules += [{"type":"field","domain":[$dom],"protocol":[$prot],"outboundTag":$ot}]' "$XRAY_CFG" > "$tmp" 2>&1 || { echo -e "${RED}jq gagal${RESET}"; rm -f "$tmp"; return 1; }
-  elif [ -n "$dom" ]; then
-    jq --arg ot "$ot" --arg dom "$dom" '.routing.rules += [{"type":"field","domain":[$dom],"outboundTag":$ot}]' "$XRAY_CFG" > "$tmp" 2>&1 || { echo -e "${RED}jq gagal${RESET}"; rm -f "$tmp"; return 1; }
-  elif [ -n "$ipc" ]; then
-    jq --arg ot "$ot" --arg ipc "$ipc" '.routing.rules += [{"type":"field","ip":[$ipc],"outboundTag":$ot}]' "$XRAY_CFG" > "$tmp" 2>&1 || { echo -e "${RED}jq gagal${RESET}"; rm -f "$tmp"; return 1; }
-  elif [ -n "$prot" ]; then
-    jq --arg ot "$ot" --arg prot "$prot" '.routing.rules += [{"type":"field","protocol":[$prot],"outboundTag":$ot}]' "$XRAY_CFG" > "$tmp" 2>&1 || { echo -e "${RED}jq gagal${RESET}"; rm -f "$tmp"; return 1; }
+# Terapkan perubahan via jq (semua arg jq diteruskan), validasi, rollback bila gagal.
+# Pemakaian: _apply_filter --argjson ob "$ob_json" 'FILTER_JQ'
+_apply_filter() {
+  local bak tmp vout rc
+  bak=$(_backup_cfg) || { echo -e "${RED}Gagal membuat backup config${RESET}"; return 1; }
+  tmp=$(mktemp "${XRAY_CONFIG}.tmp.XXXXXX" 2>/dev/null) || { echo -e "${RED}mktemp gagal${RESET}"; return 1; }
+  if ! jq "$@" "$XRAY_CONFIG" > "$tmp" 2>/tmp/.rt_jq_err.$$; then
+    echo -e "${RED}jq gagal${RESET}"; head -5 /tmp/.rt_jq_err.$$ 2>/dev/null
+    rm -f "$tmp" /tmp/.rt_jq_err.$$ 2>/dev/null || true
+    return 1
   fi
-  cat "$tmp" > "$XRAY_CFG" 2>/dev/null || true; rm -f "$tmp" 2>/dev/null || true
-  if ! ah_xray_validate 2>&1; then echo -e "${RED}Validasi gagal, rollback${RESET}"; [ -n "$bak" ] && cp -a "$bak" "$XRAY_CFG" 2>/dev/null || true; return 1; fi
-  # pastikan rule api tetap pertama
-  # move api rule to top if not
-  tmp=$(mktemp)
-  jq '.routing.rules |= (map(select(.inboundTag != null)) + map(select(.inboundTag == null))) | .routing.rules |= (map(select(.inboundTag == ["api"])) + map(select(.inboundTag != ["api"] or .inboundTag == null)))' "$XRAY_CFG" > "$tmp" 2>/dev/null && cat "$tmp" > "$XRAY_CFG" 2>/dev/null || true
+  rm -f /tmp/.rt_jq_err.$$ 2>/dev/null || true
+  chmod --reference="$XRAY_CONFIG" "$tmp" 2>/dev/null || chmod 644 "$tmp" 2>/dev/null || true
+  cp -a "$tmp" "$XRAY_CONFIG" || { rm -f "$tmp"; echo -e "${RED}Gagal menulis config${RESET}"; return 1; }
   rm -f "$tmp" 2>/dev/null || true
-  if ! ah_xray_validate 2>&1; then echo -e "${RED}Validasi urutan gagal, rollback${RESET}"; [ -n "$bak" ] && cp -a "$bak" "$XRAY_CFG" 2>/dev/null || true; return 1; fi
-  [ -z "$MYTUNNEL_PREFIX" ] && systemctl restart xray 2>/dev/null || true
-  echo -e "${GREEN}Rule ditambahkan -> $ot${RESET}"; ah_log "routing add rule $ot $dom $ipc $prot"
+
+  if [ -z "$XRAY_BIN" ] || ! "$XRAY_BIN" run -test -config "$XRAY_CONFIG" >/tmp/.rt_test.$$ 2>&1; then
+    echo -e "${RED}Validasi Xray gagal - rollback otomatis${RESET}"
+    grep -E 'Failed to start|Failed to|invalid field|illegal|unsupported|error:' /tmp/.rt_test.$$ 2>/dev/null | head -3
+    [ -n "$(grep -E 'Failed to start|Failed to|invalid field|illegal|unsupported|error:' /tmp/.rt_test.$$ 2>/dev/null | head -1)" ] || tail -3 /tmp/.rt_test.$$ 2>/dev/null
+    echo -e "${DIM}Backup: $bak${RESET}"
+    cp -a "$bak" "$XRAY_CONFIG" 2>/dev/null || true
+    rm -f /tmp/.rt_test.$$ 2>/dev/null || true
+    return 1
+  fi
+  rm -f /tmp/.rt_test.$$ 2>/dev/null || true
+  echo -e "${GREEN}Configuration OK${RESET}"
+
+  if [ "${ROUTING_TEST:-0}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl restart xray >/dev/null 2>&1 || true
+    if ! systemctl is-active --quiet xray 2>/dev/null; then
+      echo -e "${RED}xray gagal aktif - rollback otomatis${RESET}"
+      cp -a "$bak" "$XRAY_CONFIG" 2>/dev/null || true
+      systemctl restart xray >/dev/null 2>&1 || true
+      return 1
+    fi
+    echo -e "${GREEN}xray aktif${RESET}"
+  fi
+  echo -e "${DIM}Backup: $bak${RESET}"
+  return 0
 }
 
-routing_del_rule(){
-  routing_rules
-  echo -ne "Nomor rule yang dihapus: "
-  local n; read -r n
-  n=$(echo "$n" | tr -dc '0-9' | head -c 5)
-  [ -z "$n" ] && { echo "Batal"; return; }
-  local total
-  total=$(jq '.routing.rules | length' "$XRAY_CFG" 2>/dev/null || echo 0)
-  if [ "$n" -lt 1 ] || [ "$n" -gt "$total" ] 2>/dev/null; then echo -e "${RED}Nomor invalid (1-$total)${RESET}"; return 1; fi
-  # cegah hapus rule api
-  local is_api
-  is_api=$(jq -r --argjson idx "$((n-1))" '.routing.rules[$idx].inboundTag // empty | join(",")' "$XRAY_CFG" 2>/dev/null)
-  if [ "$is_api" = "api" ]; then echo -e "${RED}Rule api tidak boleh dihapus (stats)${RESET}"; return 1; fi
-  local bak tmp
-  bak=$(ah_backup_cfg "$XRAY_CFG")
-  tmp=$(mktemp)
-  jq --argjson idx "$((n-1))" 'del(.routing.rules[$idx])' "$XRAY_CFG" > "$tmp" 2>&1 || { echo -e "${RED}jq gagal${RESET}"; rm -f "$tmp"; return 1; }
-  cat "$tmp" > "$XRAY_CFG" 2>/dev/null || true; rm -f "$tmp" 2>/dev/null || true
-  if ! ah_xray_validate 2>&1; then echo -e "${RED}Validasi gagal, rollback${RESET}"; [ -n "$bak" ] && cp -a "$bak" "$XRAY_CFG" 2>/dev/null || true; return 1; fi
-  [ -z "$MYTUNNEL_PREFIX" ] && systemctl restart xray 2>/dev/null || true
-  echo -e "${GREEN}Rule #$n dihapus${RESET}"; ah_log "routing del rule $n"
+_list_custom_outbounds() { # $1=key vmess/vless/trojan
+  local key="$1" prefix="ob-$1-"
+  jq -r --arg p "$prefix" '
+    .outbounds[]? | select(.tag | startswith($p)) |
+    [.tag, .protocol,
+     (.settings.address // .settings.vnext[0].address // .settings.servers[0].address // "-"),
+     ((.settings.port // .settings.vnext[0].port // .settings.servers[0].port // "-") | tostring),
+     ((.streamSettings.network // "-") + (if .streamSettings.security then "/" + .streamSettings.security else "" end))] | @tsv
+  ' "$XRAY_CONFIG" 2>/dev/null
 }
 
-routing_check(){
-  routing_outbounds
+_add_outbound() {
+  local proto_label="$1" key="${PROTO_KEY[$1]}"
+  local tags_space="${PROTO_INBOUNDS[$1]}"
+  local id tag type dest_proto addr port secret path svc host insecure="false"
+  local tags_json rule_json ob_json raw inp ans i tag_match
+
+  clear 2>/dev/null || printf '\033c'
+  echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
+  center_in_box "Add OutBounds"
+  echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
+  printf ' %s\n\n' "$(_badge "$proto_label")"
+  cat <<'INFO'
+ ID for identification
+
+ Type :
+   wstls, wsnone, grpc
+   upgradetls, upgradentls
+
+ Protocol :
+   vmess, vless, trojan
+
+INFO
+
+  # 1. ID
+  while :; do
+    _ask "ID : " || return 1
+    id="$REPLY_VAL"
+    if [[ ! "$id" =~ ^[A-Za-z0-9_-]+$ ]]; then
+      echo -e "${RED}ID hanya alfanumerik, dash, underscore (tanpa spasi).${RESET}"; continue
+    fi
+    tag="ob-${key}-${id}"
+    if jq -e --arg t "$tag" '.outbounds[]? | select(.tag == $t)' "$XRAY_CONFIG" >/dev/null 2>&1; then
+      echo -e "${RED}ID sudah dipakai ($tag).${RESET}"; continue
+    fi
+    break
+  done
+
+  # 2. Type
+  while :; do
+    _ask "Type : " || return 1
+    type="${REPLY_VAL,,}"
+    case "$type" in
+      wstls|wsnone|grpc|upgradetls|upgradentls) break ;;
+      *) echo -e "${RED}Type harus: wstls, wsnone, grpc, upgradetls, upgradentls${RESET}" ;;
+    esac
+  done
+
+  # 3. Protocol tujuan
+  while :; do
+    _ask "Protocol : " || return 1
+    dest_proto="${REPLY_VAL,,}"
+    case "$dest_proto" in
+      vmess|vless|trojan) break ;;
+      *) echo -e "${RED}Protocol harus: vmess, vless, trojan${RESET}" ;;
+    esac
+  done
+
+  # 4. Detail koneksi
+  while :; do
+    _ask "Domain / IP Tujuan : " || return 1
+    addr="$REPLY_VAL"
+    [[ "$addr" =~ [[:space:]] ]] && { echo -e "${RED}Tanpa spasi.${RESET}"; continue; }
+    break
+  done
+
+  local def_port=80
+  case "$type" in wstls|grpc|upgradetls) def_port=443 ;; esac
+  while :; do
+    _ask_opt "Port [${def_port}] : " "$def_port" || return 1
+    port="$REPLY_VAL"
+    if [[ ! "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+      echo -e "${RED}Port harus 1-65535.${RESET}"; continue
+    fi
+    break
+  done
+
+  if [ "$dest_proto" = "trojan" ]; then
+    while :; do
+      _ask "Password : " || return 1
+      secret="$REPLY_VAL"
+      [[ "$secret" =~ [[:space:]] ]] && { echo -e "${RED}Tanpa spasi.${RESET}"; continue; }
+      break
+    done
+  else
+    while :; do
+      _ask "UUID : " || return 1
+      secret="$REPLY_VAL"
+      [[ "$secret" =~ [[:space:]] ]] && { echo -e "${RED}Tanpa spasi.${RESET}"; continue; }
+      break
+    done
+  fi
+
+  path="/"; svc=""
+  if [ "$type" = "grpc" ]; then
+    while :; do
+      _ask "Service Name : " || return 1
+      svc="$REPLY_VAL"
+      [[ "$svc" =~ [[:space:]] ]] && { echo -e "${RED}Tanpa spasi.${RESET}"; continue; }
+      break
+    done
+  else
+    _ask_opt "Path [/] : " "/" || return 1
+    path="$REPLY_VAL"
+    [[ "$path" == /* ]] || path="/$path"
+  fi
+
+  _ask_opt "Host / SNI [$addr] : " "$addr" || return 1
+  host="$REPLY_VAL"
+
+  case "$type" in
+    wstls|grpc|upgradetls)
+      while :; do
+        printf 'Allow Insecure (y/n) [n] : '
+        IFS= read -r ans || return 1
+        ans="${ans,,}"
+        [ -z "$ans" ] && ans="n"
+        case "$ans" in
+          y|yes)
+            if _allow_insecure_supported; then insecure="true"; break
+            else echo -e "${YELLOW}Allow Insecure sudah dihapus di versi Xray ini (wajib TLS valid); pilih n.${RESET}"; continue; fi ;;
+          n|no) insecure="false"; break ;;
+          *) echo -e "${RED}Jawab y atau n.${RESET}" ;;
+        esac
+      done
+      ;;
+  esac
+
+  # 5. Target routing untuk inbound terpilih
+  tags_json=$(jq -n --arg t "$tags_space" '$t | split(" ") | map(select(length > 0))')
   echo ""
-  routing_rules
+  echo -e "${CYAN}Target Routing untuk inbound ${proto_label}${RESET}"
+  _menu_row "1.) Semua trafik dari inbound ${proto_label}"
+  _menu_row "2.) Hanya akun/user tertentu"
+  _menu_row "3.) Hanya domain atau IP tertentu"
+  local target_choice=""
+  while :; do
+    printf 'Select From Options [1-3] : '
+    IFS= read -r target_choice || return 1
+    case "$target_choice" in 1|2|3) break ;; *) echo -e "${RED}Pilih 1-3.${RESET}" ;; esac
+  done
+
+  case "$target_choice" in
+    1)
+      rule_json=$(jq -n --argjson tags "$tags_json" --arg tag "$tag" \
+        '{type:"field", inboundTag:$tags, outboundTag:$tag}')
+      ;;
+    2)
+      local emails=() em
+      mapfile -t emails < <(jq -r --argjson tags "$tags_json" '
+        .inbounds[]? | select(.tag as $t | $tags | index($t)) |
+        .settings.clients[]? | .email // empty
+      ' "$XRAY_CONFIG" 2>/dev/null | sort -u)
+      if [ "${#emails[@]}" -eq 0 ]; then
+        echo -e "${YELLOW}Tidak ada email user untuk inbound ${proto_label}; memakai semua trafik.${RESET}"
+        rule_json=$(jq -n --argjson tags "$tags_json" --arg tag "$tag" \
+          '{type:"field", inboundTag:$tags, outboundTag:$tag}')
+      else
+        echo -e "${CYAN}Daftar akun/user (${proto_label}):${RESET}"
+        for i in "${!emails[@]}"; do
+          printf ' %d.) %s\n' "$((i+1))" "${emails[$i]}"
+        done
+        local sel em_choice
+        while :; do
+          _ask "Pilih nomor user : " || return 1
+          sel="$REPLY_VAL"
+          if [[ "$sel" =~ ^[0-9]+$ ]] && [ "$sel" -ge 1 ] && [ "$sel" -le "${#emails[@]}" ]; then
+            em_choice="${emails[$((sel-1))]}"; break
+          fi
+          echo -e "${RED}Nomor tidak valid.${RESET}"
+        done
+        rule_json=$(jq -n --argjson tags "$tags_json" --arg tag "$tag" --arg em "$em_choice" \
+          '{type:"field", inboundTag:$tags, user:[$em], outboundTag:$tag}')
+      fi
+      ;;
+    3)
+      printf 'Domain / IP (pisah koma; kosong = semua trafik) : '
+      IFS= read -r raw || return 1
+      rule_json=$(jq -n --argjson tags "$tags_json" --arg tag "$tag" --arg raw "$raw" '
+        def tr: gsub("^\\s+|\\s+$";"");
+        ($raw | split(",") | map(tr) | map(select(length > 0))) as $tok |
+        ($tok | map(select(test("^geoip:") or test("^[0-9a-fA-F:.]+(/[0-9]+)?$")))) as $iph |
+        ($tok | map(select((test("^geoip:") or test("^[0-9a-fA-F:.]+(/[0-9]+)?$")) | not)
+                 | if test(":") then . else "domain:" + . end)) as $dom |
+        ({type:"field", inboundTag:$tags}
+         + (if ($dom|length) > 0 then {domain:$dom} else {} end)
+         + (if ($iph|length) > 0 then {ip:$iph} else {} end)
+         + {outboundTag:$tag})
+      ')
+      ;;
+  esac
+
+  # Bangun objek outbound via jq (mapping Type & Protocol)
+  ob_json=$(jq -n \
+    --arg tag "$tag" --arg proto "$dest_proto" --arg addr "$addr" --argjson port "$port" \
+    --arg secret "$secret" --arg type "$type" --arg path "$path" --arg svc "$svc" \
+    --arg host "$host" --argjson insecure "$insecure" '
+    # Xray-core baru (>= v26) memakai settings flat; vnext/servers dihapus.
+    (if $proto == "trojan" then
+       {address:$addr, port:$port, password:$secret}
+     elif $proto == "vless" then
+       {address:$addr, port:$port, id:$secret, encryption:"none"}
+     else
+       {address:$addr, port:$port, id:$secret, security:"auto"}
+     end) as $settings |
+    (if $type == "grpc" then
+       {network:"grpc", security:"tls",
+        grpcSettings:{serviceName:$svc},
+        tlsSettings:{serverName:$host, allowInsecure:$insecure}}
+     elif $type == "wstls" then
+       {network:"ws", security:"tls",
+        wsSettings:{path:$path, headers:{Host:$host}},
+        tlsSettings:{serverName:$host, allowInsecure:$insecure}}
+     elif $type == "wsnone" then
+       {network:"ws", security:"none",
+        wsSettings:{path:$path, headers:{Host:$host}}}
+     elif $type == "upgradetls" then
+       {network:"httpupgrade", security:"tls",
+        httpupgradeSettings:{host:$host, path:$path},
+        tlsSettings:{serverName:$host, allowInsecure:$insecure}}
+     else
+       {network:"httpupgrade", security:"none",
+        httpupgradeSettings:{host:$host, path:$path}}
+     end) as $stream |
+    {tag:$tag, protocol:$proto, settings:$settings, streamSettings:$stream}
+  ') || { echo -e "${RED}Gagal membangun JSON outbound${RESET}"; return 1; }
+
+  # Tambah outbound + sisipkan rule di atas catch-all/default (via jq)
+  if _apply_filter --argjson ob "$ob_json" --argjson rule "$rule_json" '
+      def emptyarr: (. == null) or ((type == "array") and (length == 0)) or ((type == "string") and (length == 0));
+      def is_catchall:
+        ((.inboundTag | emptyarr) and (.user | emptyarr) and (.domain | emptyarr) and
+         (.ip | emptyarr) and (.protocol | emptyarr) and (.source | emptyarr) and
+         (((.attrs // {}) | length) == 0) and
+         (((.network // "tcp,udp") | gsub(" ";"")) as $n | ($n == "tcp,udp" or $n == "udp,tcp")) and
+         (((.port // "0-65535") | tostring) as $p | ($p == "0-65535" or $p == "1-65535")));
+      ($ob) as $o | ($rule) as $nr |
+      .outbounds = ((.outbounds // []) + [$o]) |
+      (.routing // {}) as $rt |
+      ($rt.rules // []) as $r |
+      ($r | map(is_catchall) | index(true)) as $idx |
+      .routing = ($rt + {rules: (if $idx == null then ($r + [$nr]) else ($r[0:$idx] + [$nr] + $r[$idx:]) end)})
+    '; then
+    echo -e "${GREEN}OutBounds $tag ($dest_proto/$type) ditambahkan${RESET}"
+    command -v ah_log >/dev/null 2>&1 && ah_log "routing add outbound $tag"
+    return 0
+  else
+    echo -e "${RED}Gagal menambahkan OutBounds $tag${RESET}"
+    return 1
+  fi
+}
+
+_delete_outbound() {
+  local proto_label="$1" key="${PROTO_KEY[$1]}" prefix="ob-${PROTO_KEY[$1]}-"
+  local rows=() line tag proto addr port net sel i chosen=""
+  clear 2>/dev/null || printf '\033c'
+  echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
+  center_in_box "Delete OutBounds"
+  echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
+  printf ' %s\n\n' "$(_badge "$proto_label")"
+
+  mapfile -t rows < <(_list_custom_outbounds "$key")
+  if [ "${#rows[@]}" -eq 0 ]; then
+    echo -e "${YELLOW}Belum ada OutBounds kustom untuk ${proto_label} (prefix ${prefix}).${RESET}"
+    return 0
+  fi
+  echo -e "${CYAN}Daftar OutBounds ${proto_label}:${RESET}"
+  for i in "${!rows[@]}"; do
+    IFS=$'\t' read -r tag proto addr port net <<< "${rows[$i]}"
+    printf ' %d.) %s  (%s %s %s:%s)\n' "$((i+1))" "${tag#"$prefix"}" "$proto" "${net:-tcp}" "$addr" "$port"
+  done
   echo ""
-  echo -e "${CYAN}xray run -test:${RESET}"
-  if ah_xray_validate 2>&1; then echo -e "${GREEN}Configuration OK${RESET}"; else echo -e "${RED}FAILED${RESET}"; fi
+  while :; do
+    _ask "ID atau nomor yang dihapus : " || return 1
+    sel="$REPLY_VAL"
+    chosen=""
+    if [[ "$sel" =~ ^[0-9]+$ ]] && [ "$sel" -ge 1 ] && [ "$sel" -le "${#rows[@]}" ]; then
+      IFS=$'\t' read -r tag proto addr port net <<< "${rows[$((sel-1))]}"
+      chosen="$tag"
+    else
+      for i in "${!rows[@]}"; do
+        IFS=$'\t' read -r tag proto addr port net <<< "${rows[$i]}"
+        if [ "${tag#"$prefix"}" = "$sel" ] || [ "$tag" = "$sel" ]; then chosen="$tag"; break; fi
+      done
+    fi
+    [ -n "$chosen" ] && break
+    echo -e "${RED}ID/nomor tidak ditemukan.${RESET}"
+  done
+
+  case "$chosen" in
+    direct|blocked|freedom|blackhole|api|"")
+      echo -e "${RED}Outbound sistem tidak boleh dihapus.${RESET}"; return 1 ;;
+  esac
+  if [[ "$chosen" != "$prefix"* ]]; then
+    echo -e "${RED}Outbound bukan milik ${proto_label} (${prefix}...).${RESET}"; return 1
+  fi
+
+  if _apply_filter --arg t "$chosen" '
+      del(.outbounds[]? | select(.tag == $t)) |
+      .routing.rules = ((.routing.rules // []) | map(select(.outboundTag != $t)))
+    '; then
+    echo -e "${GREEN}OutBounds $chosen beserta rule-nya dihapus${RESET}"
+    command -v ah_log >/dev/null 2>&1 && ah_log "routing del outbound $chosen"
+    return 0
+  else
+    echo -e "${RED}Gagal menghapus OutBounds $chosen${RESET}"
+    return 1
+  fi
+}
+
+_proto_menu() {
+  local proto_label="$1" key="${PROTO_KEY[$1]}" c cnt
+  while true; do
+    clear 2>/dev/null || printf '\033c'
+    _box_title "Routing Xray (OutBounds)"
+    printf ' %s\n' "$(_badge "$proto_label")"
+    cnt=$(_list_custom_outbounds "$key" | wc -l 2>/dev/null || echo 0)
+    echo -e " ${DIM}OutBounds ${proto_label}: ${cnt}${RESET}"
+    echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
+    _menu_row "1.) Add OutBounds"
+    _menu_row "2.) Delete OutBounds"
+    _menu_row "3.) Back"
+    _menu_row "x.) Exit"
+    echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
+    echo -ne "${BOLD}Select From Options [1-3 or x] : ${RESET}"
+    read -r c || return
+    case "$c" in
+      1) _add_outbound "$proto_label"; pause_rt ;;
+      2) _delete_outbound "$proto_label"; pause_rt ;;
+      3|b|B) return ;;
+      x|X) exit 0 ;;
+      *) echo -e "${RED}Pilihan tidak valid${RESET}"; sleep 1 ;;
+    esac
+  done
 }
 
 while true; do
-  clear 2>/dev/null || true
-  echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
-  center_in_box "ROUTING XRAY"
-  echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-  if command -v jq >/dev/null 2>&1 && [ -f "$XRAY_CFG" ]; then
-    printf "${BLUE}│${RESET} Outbounds: %-43s ${BLUE}│${RESET}\n" "$(jq -r '.outbounds[].tag' "$XRAY_CFG" 2>/dev/null | tr '\n' ' ' | cut -c1-43)"
-    printf "${BLUE}│${RESET} Rules: %-46s ${BLUE}│${RESET}\n" "$(jq '.routing.rules | length' "$XRAY_CFG" 2>/dev/null) rule(s)"
-  else
-    _menu_row "jq/config tidak tersedia"
-  fi
-  echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
-  _menu_row "OUTBOUNDS"
-  _menu_row "1.) List Outbounds"
-  _menu_row "2.) Tambah Outbound"
-  _menu_row "3.) Hapus Outbound"
-  _menu_row "RULES (prioritas atas->bawah)"
-  _menu_row "4.) List Rules"
-  _menu_row "5.) Tambah Rule (geosite/domain/ip/protocol)"
-  _menu_row "6.) Hapus Rule"
-  _menu_row "7.) Check Config Routing"
-  _menu_row "8.) Back"
+  clear 2>/dev/null || printf '\033c'
+  _box_title "Routing Xray (OutBounds)"
+  _menu_row "1.) VMESS"
+  _menu_row "2.) VLESS"
+  _menu_row "3.) TROJAN"
+  _menu_row "4.) Back to Menu"
+  _menu_row "x.) Exit"
   echo -e "${BLUE}└──────────────────────────────────────────────────────────┘${RESET}"
-  echo -ne "${BOLD}Select [1-8]: ${RESET}"
-  read -r c
+  echo -ne "${BOLD}Select From Options [1-4 or x] : ${RESET}"
+  read -r c || break
   case "$c" in
-    1) routing_outbounds; pause;;
-    2) routing_add_outbound; pause;;
-    3) routing_del_outbound; pause;;
-    4) routing_rules; pause;;
-    5) routing_add_rule; pause;;
-    6) routing_del_rule; pause;;
-    7) routing_check; pause;;
-    8|b|B|x|X) break;;
-    *) echo -e "${RED}Pilihan tidak valid${RESET}"; sleep 1;;
+    1) _proto_menu VMESS ;;
+    2) _proto_menu VLESS ;;
+    3) _proto_menu TROJAN ;;
+    4|b|B) break ;;
+    x|X) exit 0 ;;
+    *) echo -e "${RED}Pilihan tidak valid${RESET}"; sleep 1 ;;
   esac
 done
-
 __EMBED_EOF__
 chmod 755 "$ETC/advanced/routing.sh"
 cat > "$ETC/advanced/slowdns.sh" << '__EMBED_EOF__'
@@ -18718,7 +19015,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.29g"
+_mt_version="v26.12.29h"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')

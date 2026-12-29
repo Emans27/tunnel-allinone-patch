@@ -1,3 +1,14 @@
+## v26.12.29h — Routing Xray: OutBounds VMESS/VLESS/TROJAN
+
+- Menu Routing Xray baru: pilih VMESS/VLESS/TROJAN → Add OutBounds / Delete
+  OutBounds. Add mendukung type wstls/wsnone/grpc/upgradetls/upgradentls,
+  protocol vmess/vless/trojan, target routing inbound/user/domain-IP, tag
+  `ob-<inbound>-<ID>`, semua modifikasi JSON via jq.
+- Delete hanya menampilkan outbound `ob-<inbound>-*`, melindungi outbound
+  sistem, dan menghapus outbound beserta seluruh rule outboundTag-nya.
+- Backup otomatis ke `/etc/xray/backup/`, validasi `xray run -test`, rollback
+  otomatis bila gagal, restart xray + cek status aktif.
+
 ## v26.12.29g — ISP tanpa prefix ASxxxxx
 
 - Nama ISP di menu, link akun (proto_helpers), notifikasi bot, dan login-report
