@@ -1,3 +1,10 @@
+## v26.12.29d — Xray tetap terpasang tanpa unzip/apt
+
+- Setup Xray menyediakan `unzip` otomatis: symlink ke applet busybox, fallback
+  shim python3 zipfile. Official installer XTLS tidak lagi gagal di
+  "Installation of unzip failed" saat apt/mirror VPS bermasalah.
+- `unzip` ditambahkan ke daftar paket dependensi installer (untuk apt normal).
+
 ## v26.12.29c — auto-update tidak macet di prompt installer
 
 - Auto-update (menu 6) memanggil installer dengan `--yes` sehingga prompt

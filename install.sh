@@ -365,9 +365,9 @@ if [[ "$NO_DEPS" = "0" && -z "$MYTUNNEL_PREFIX" ]]; then
   apt-get update -y >/dev/null 2>&1 || true
   # bzip2 WAJIB: tar -xjf dipakai extract Dropbear 2019.78. Tanpa bzip2,
   # extract gagal dan pesannya menyesatkan ("Extract Dropbear gagal").
-  apt-get install -y curl wget jq openssl vnstat bc cron socat dnsutils at python3 bzip2 fail2ban >/dev/null 2>&1 || \
-  apt-get install -y curl wget jq openssl bc cron socat at python3 bzip2 fail2ban >/dev/null 2>&1 || \
-  apt-get install -y curl wget jq openssl bc at python3 bzip2 fail2ban >/dev/null 2>&1 || true
+  apt-get install -y curl wget jq openssl vnstat bc cron socat dnsutils at python3 bzip2 unzip fail2ban >/dev/null 2>&1 || \
+  apt-get install -y curl wget jq openssl bc cron socat at python3 bzip2 unzip fail2ban >/dev/null 2>&1 || \
+  apt-get install -y curl wget jq openssl bc at python3 bzip2 unzip fail2ban >/dev/null 2>&1 || true
 fi
 echo -e "${CYAN}[2/13] Zona waktu (WIB) + buat folder struktur...${RESET}"
 # Sinkronkan jam server ke WIB agar cron autoexpire & expiry akun/trial
@@ -7433,6 +7433,56 @@ _q() { [ "${MYTUNNEL_QUIET:-0}" = "1" ] && return 0; echo -e "$@"; }
 
 die() { echo -e "${RED}✗ $1${RESET}" | tee -a "$LOG" 2>/dev/null || true; echo -e "${YELLOW}Penyebab: $2${RESET}" >&2; exit 1; }
 
+# Sediakan `unzip` tanpa bergantung apt (mirror bisa timeout). Official installer
+# Xray memanggil `unzip -q ... -d ...`; busybox menyediakan applet unzip, python3
+# jadi shim cadangan.
+ensure_unzip() {
+  command -v unzip >/dev/null 2>&1 && return 0
+  if command -v busybox >/dev/null 2>&1 && busybox --list 2>/dev/null | grep -qx unzip; then
+    ln -sf "$(command -v busybox)" /usr/local/bin/unzip 2>/dev/null || true
+    command -v unzip >/dev/null 2>&1 && return 0
+  fi
+  command -v python3 >/dev/null 2>&1 || return 1
+  cat > /usr/local/bin/unzip <<'PYUNZIP'
+#!/usr/bin/env python3
+import sys, zipfile
+args = sys.argv[1:]
+out = "."; list_only = False; files = []; src = None; i = 0
+while i < len(args):
+    a = args[i]
+    if a == "-d" and i + 1 < len(args):
+        out = args[i + 1]; i += 2; continue
+    if a == "-x":
+        i += 2; continue
+    if a.startswith("-") and len(a) > 1 and all(c in "lnojpq" for c in a[1:]):
+        if "l" in a[1:]:
+            list_only = True
+        i += 1; continue
+    if src is None:
+        src = a
+    else:
+        files.append(a)
+    i += 1
+if not src:
+    sys.stderr.write("usage: unzip [-lnojpq] FILE [FILE]... [-d DIR]\n")
+    sys.exit(1)
+with zipfile.ZipFile(src) as z:
+    if list_only:
+        for n in z.namelist():
+            print(n)
+    elif files:
+        for f in files:
+            try:
+                z.extract(f, out)
+            except KeyError:
+                pass
+    else:
+        z.extractall(out)
+PYUNZIP
+  chmod +x /usr/local/bin/unzip 2>/dev/null || true
+  command -v unzip >/dev/null 2>&1
+}
+
 install_xray() {
   if [ -x "$XRAY_BIN" ] || command -v xray >/dev/null 2>&1; then
     echo -e "${GREEN}Xray sudah terinstall: $(command -v xray 2>/dev/null || echo "$XRAY_BIN")${RESET}"
@@ -7446,6 +7496,7 @@ install_xray() {
   fi
   echo -e "${CYAN}Install Xray-core (XTLS resmi)...${RESET}"
   if ! command -v curl >/dev/null 2>&1; then apt-get update -y >/dev/null 2>&1 || true; apt-get install -y curl >/dev/null 2>&1 || true; fi
+  ensure_unzip || die "unzip tidak tersedia" "Pastikan busybox atau python3 terpasang; cek /usr/local/bin/unzip"
   bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install 2>&1 | tee -a "$LOG" || \
     die "Gagal install Xray" "Cek koneksi ke github.com/XTLS/Xray-install dan jalankan manual: bash <(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh) install"
   command -v xray >/dev/null 2>&1 || [ -x /usr/local/bin/xray ] || die "Binary xray tidak ditemukan setelah install" "Cek /usr/local/bin/xray"
@@ -18620,7 +18671,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.29c"
+_mt_version="v26.12.29d"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
