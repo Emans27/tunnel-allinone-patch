@@ -3634,7 +3634,7 @@ else
   command -v bg_set_brand >/dev/null 2>&1 || bg_set_brand() { bg_set "$@"; }
 fi
 
-# ── live CPU bar (RAM/SWAP tetap statis seperti semula) ─────────────────────
+# ── live CPU + RAM bar (SWAP tetap statis seperti semula) ───────────────────
 # Bar 20 karakter, gradasi hijau -> kuning -> merah (ANSI truecolor).
 _live_color() { # $1=pct
   local p="${1:-0}" r g
@@ -3648,13 +3648,14 @@ _live_color() { # $1=pct
   printf '\033[38;2;%d;%d;0m' "$r" "$g"
 }
 
-_live_bar() { # $1=pct -> 20 sel (isi █ berwarna + sisa ░)
-  local p="${1:-0}" n i fill="" rest=""
+_live_bar() { # $1=pct $2=width(default 20) -> sel isi █ berwarna + sisa ░
+  local p="${1:-0}" w="${2:-20}" n i fill="" rest=""
   case "$p" in ''|*[!0-9]*) p=0;; esac
   [ "$p" -lt 0 ] && p=0; [ "$p" -gt 100 ] && p=100
-  n=$(( (p + 2) / 5 ))               # 0..20, dibulatkan ke sel terdekat
+  [ "$w" -lt 1 ] && w=20
+  n=$(( (p * w + 50) / 100 ))        # 0..w, dibulatkan ke sel terdekat
   for ((i=0; i<n; i++));     do fill+="█"; done
-  for ((i=n; i<20; i++));    do rest+="░"; done
+  for ((i=n; i<w; i++));     do rest+="░"; done
   printf '%s%s\033[0m%s' "$(_live_color "$p")" "$fill" "$rest"
 }
 
@@ -3669,6 +3670,33 @@ _live_cpu_row() { # $1=pct
 }
 
 _live_cpu_snap() { awk '/^cpu /{t=0; for(i=2;i<=NF;i++) t+=$i; print t, $5+$6}' /proc/stat 2>/dev/null; }
+
+# satu baris RAM live (bar 10 sel) di bawah CPU; baca /proc/meminfo langsung
+# tanpa proses eksternal. MemTotal - MemAvailable; warna sama dengan CPU.
+_live_ram_row() {
+  local key val unit total_kb=0 avail_kb=0 used_kb pct used_mb total_mb
+  local bar pstr mstr pad
+  while read -r key val unit; do
+    case "$key" in
+      MemTotal:)     total_kb=${val:-0} ;;
+      MemAvailable:) avail_kb=${val:-0} ;;
+    esac
+    [ "$total_kb" -gt 0 ] && [ "$avail_kb" -gt 0 ] && break
+  done 2>/dev/null < /proc/meminfo
+  [ "$total_kb" -gt 0 ] || total_kb=1
+  [ "$avail_kb" -gt 0 ] || avail_kb=0
+  used_kb=$(( total_kb - avail_kb )); [ "$used_kb" -lt 0 ] && used_kb=0
+  pct=$(( used_kb * 100 / total_kb ))
+  used_mb=$(( used_kb / 1024 ))
+  total_mb=$(( total_kb / 1024 ))
+  bar=$(_live_bar "$pct" 10)
+  printf -v pstr '%d%%' "$pct"
+  printf -v mstr '%dM/%dM' "$used_mb" "$total_mb"
+  pad=$(( 30 - ${#pstr} - ${#mstr} )); [ "$pad" -lt 0 ] && pad=0
+  printf '%s│%s %s%-11s%s : %s %s  %s%*s%s│%s\n' \
+    "$BLUE" "$RESET" "$CYAN" "RAM" "$RESET" "$bar" "$pstr" "$mstr" "$pad" "" "$BLUE" "$RESET"
+}
+
 # $1=total_prev $2=idle_prev -> pct dari delta /proc/stat
 _live_cpu_pct() {
   local cur ct ci dt di
@@ -3683,12 +3711,13 @@ _live_cpu_pct() {
 # kembalikan kursor ke prompt. Tanpa clear layar. Kill = stop.
 # $1 = offset baris CPU dihitung dari baris prompt.
 _live_loop() {
-  local off="$1" snap ct ci pct
+  local off="$1" snap ct ci pct cpurow ramrow
   snap=$(_live_cpu_snap); ct=${snap%% *}; ci=${snap##* }
   while :; do
     sleep 1
     pct=$(_live_cpu_pct "$ct" "$ci"); snap=$(_live_cpu_snap); ci=${snap##* }; ct=${snap%% *}
-    printf '\0337\033[%dA\r%s\0338' "$off" "$(_live_cpu_row "$pct")"
+    cpurow=$(_live_cpu_row "$pct"); ramrow=$(_live_ram_row)
+    printf '\0337\033[%dA\r%s\n%s\0338' "$off" "$cpurow" "$ramrow"
   done
 }
 
@@ -3705,9 +3734,8 @@ show_header() {
 }
 
 show_sysinfo() {
-  local os ram swap city isp ip domain uptime vn m_rx m_tx d_rx d_tx month_val day_val
+  local os swap city isp ip domain uptime vn m_rx m_tx d_rx d_tx month_val day_val
   os=$(get_os 2>/dev/null || echo "-")
-  ram=$(get_ram 2>/dev/null || echo "-")
   swap=$(get_swap 2>/dev/null || echo "-")
   city=$(get_city_cached 2>/dev/null || echo "-")
   isp=$(get_isp_cached 2>/dev/null || echo "-")
@@ -3723,12 +3751,12 @@ show_sysinfo() {
   day_val=$(get_traffic_day 2>/dev/null || echo "-")
   _box_top
   _box_row "OS"      "$os"
-  # CPU live (bar). RAM/SWAP tetap statis seperti semula.
+  # CPU live (bar). RAM live (bar lebih kecil) di bawah CPU. SWAP tetap statis.
   local _snap _p
   _snap=$(_live_cpu_snap); sleep 0.2 2>/dev/null || true
   _p=$(_live_cpu_pct "${_snap%% *}" "${_snap##* }")
   _live_cpu_row "${_p:-0}"
-  _box_row "RAM"     "$ram"
+  _live_ram_row
   _box_row "SWAP"    "$swap"
   _box_row "CITY"    "$city"
   _box_row "ISP"     "$isp"
@@ -3898,7 +3926,7 @@ dispatch() {
 }
 
 while true; do
-  # Render ke buffer dulu: isi & warna sama, tapi posisi baris CPU bisa
+  # Render ke buffer dulu: isi & warna sama, tapi posisi baris CPU/RAM bisa
   # dihitung tepat untuk kursor-up ANSI (layar pendek/tergulung tetap aman).
   _frame=$(
     show_header
@@ -3914,7 +3942,7 @@ while true; do
   _ln_tot=$(printf '%s\n' "$_frame" | wc -l)
   _off_cpu=$(( _ln_tot - ${_ln_cpu:-1} )); [ "$_off_cpu" -lt 0 ] && _off_cpu=0
   _live_pid=""
-  # layar terlalu pendek -> baris CPU di scrollback, jangan digambar (rusak)
+  # layar terlalu pendek -> baris CPU/RAM di scrollback, jangan digambar (rusak)
   _rows=$(tput lines 2>/dev/null || echo 24)
   if [ "$_off_cpu" -le $(( _rows - 1 )) ]; then
     _live_loop "$_off_cpu" &
@@ -18585,7 +18613,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.29a"
+_mt_version="v26.12.29b"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')

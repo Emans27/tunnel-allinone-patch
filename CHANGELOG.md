@@ -1,3 +1,13 @@
+## v26.12.29b — bar RAM live di bawah CPU
+
+- Baris RAM statis di menu utama diganti bar RAM live 10 sel tepat di bawah
+  bar CPU, dibaca langsung dari `/proc/meminfo` (MemTotal - MemAvailable)
+  tanpa proses eksternal.
+- CPU dan RAM digambar ulang bersamaan tiap 1 detik di `_live_loop` yang sama,
+  memakai simpan/kembalikan posisi kursor sehingga ketikan menu tidak terganggu.
+- Warna/gradasi bar RAM memakai `_live_bar` yang sama dengan CPU; bar CPU
+  tidak berubah.
+
 ## v26.12.29a — IP ONLINE ketat (window 90 detik)
 
 - Hitungan IP online menu Xray dan login-report sekarang memfilter timestamp
