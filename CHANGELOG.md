@@ -1,3 +1,13 @@
+## v26.12.29c — auto-update tidak macet di prompt installer
+
+- Auto-update (menu 6) memanggil installer dengan `--yes` sehingga prompt
+  `PROFIL INSTALASI` / `Lanjut install?` tidak menunggu input yang tidak terlihat.
+- Output installer sekarang ditampilkan langsung (tidak dipipe ke `tail`),
+  jadi progres update terlihat.
+- Installer mendeteksi pemanggilan non-interaktif lama (`--no-deps` dengan
+  stdout pipe) dan otomatis non-interaktif, agar update dari versi lama
+  (mis. v26.12.28f) juga tidak macet.
+
 ## v26.12.29b — bar RAM live di bawah CPU
 
 - Baris RAM statis di menu utama diganti bar RAM live 10 sel tepat di bawah

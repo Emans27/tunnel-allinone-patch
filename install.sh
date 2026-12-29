@@ -234,6 +234,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [ "$MYTUNNEL_YES" = "1" ] && AUTO_YES=1
+# Kompatibilitas auto-update lama: `install.sh --no-deps | tail` memanggil tanpa
+# --yes; stdout bukan tty sehingga installer tidak boleh menunggu prompt profil.
+if [ "$NO_DEPS" = "1" ] && [ "$AUTO_YES" != "1" ] && [ ! -t 1 ] && [ -z "${MYTUNNEL_PREFIX:-}" ]; then
+  AUTO_YES=1; MYTUNNEL_YES=1
+fi
 # Mode senyap untuk seluruh skrip setup yang dipanggil installer: baris edukasi
 # (sumber/checksum/peringatan) tidak dicetak. --verbose membatalkannya.
 MYTUNNEL_QUIET="${MYTUNNEL_QUIET:-1}"
@@ -17946,8 +17951,10 @@ check_update() {
   fi
   echo -e "${GREEN}Update valid, jalankan...${RESET}"
   if [ -z "$BASE" ]; then
-    bash "$tmp" --no-deps 2>&1 | tail -n 20
-    local rc=${PIPESTATUS[0]}
+    # --yes wajib: installer tidak boleh menunggu prompt profil di tengah update.
+    # Tanpa pipe ke tail agar progres terlihat (bukan terlihat macet).
+    bash "$tmp" --no-deps --yes 2>&1
+    local rc=$?
     if [ "$rc" -ne 0 ]; then
       # installer menulis version.txt di tengah jalan: kembalikan agar update ditawarkan lagi
       echo "$local_ver" > "$VERSION_FILE" 2>/dev/null || true
@@ -18613,7 +18620,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.29b"
+_mt_version="v26.12.29c"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
