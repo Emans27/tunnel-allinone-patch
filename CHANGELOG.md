@@ -1,3 +1,9 @@
+## v26.12.29g — ISP tanpa prefix ASxxxxx
+
+- Nama ISP di menu, link akun (proto_helpers), notifikasi bot, dan login-report
+  kini menghapus prefix nomor AS (mis. "AS133800 PT Biznet ..." -> "PT Biznet ...").
+- Cache ISP lama juga dibersihkan saat dibaca.
+
 ## v26.12.29f — cache sysinfo (IP/CITY/ISP) di-reset saat install/restore
 
 - `.cache_sysinfo` tidak lagi terbawa dari backup VPS lain. Restore dan install

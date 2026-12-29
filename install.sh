@@ -693,9 +693,20 @@ get_city_cached() {
   if _cache_valid; then local c; c=$(_cache_get CITY); [ -n "$c" ] && echo "$c" && return 0; fi
   local city; city=$(curl -s --max-time 3 ipinfo.io/city 2>/dev/null | tr -d '\n' | head -c 32); [ -z "$city" ] && city="-"; _cache_set CITY "$city"; echo "$city"
 }
+# "AS133800 PT Biznet ..." -> "PT Biznet ..." (buang prefix nomor AS)
+_isp_clean() {
+  local s="${1:-}"
+  s="${s#"${s%%[![:space:]]*}"}"
+  if [[ "$s" =~ ^AS[0-9]+[[:space:]]+ ]]; then s="${s#${BASH_REMATCH[0]}}"; fi
+  printf '%s' "$s"
+}
 get_isp_cached() {
-  if _cache_valid; then local c; c=$(_cache_get ISP); [ -n "$c" ] && echo "$c" && return 0; fi
-  local isp; isp=$(curl -s --max-time 3 ipinfo.io/org 2>/dev/null | head -c 40 | tr -d '\n'); [ -z "$isp" ] && isp="-"; _cache_set ISP "$isp"; echo "$isp"
+  if _cache_valid; then
+    local c; c=$(_cache_get ISP); c=$(_isp_clean "$c")
+    [ -n "$c" ] && echo "$c" && return 0
+  fi
+  local isp; isp=$(curl -s --max-time 3 ipinfo.io/org 2>/dev/null | head -c 80 | tr -d '\n')
+  isp=$(_isp_clean "$isp"); [ -z "$isp" ] && isp="-"; _cache_set ISP "$isp"; echo "$isp"
 }
 _traffic_iface() { local i; i=$(ip -o -4 route show default 2>/dev/null | awk '{print $5; exit}'); [ -z "$i" ] && i=$(ip route get 8.8.8.8 2>/dev/null | awk '{print $5; exit}'); [ -z "$i" ] && i=eth0; echo "$i"; }
 # ponytail: WIB day bucket; upgrade to TZ-aware (date +%Z) if vnstat gets --timezone
@@ -1985,10 +1996,15 @@ ntf_isp() {  # cache 6 jam, fallback "-"
   mkdir -p "$NTF_STATE" 2>/dev/null || true
   if [ -s "$c" ]; then
     age=$(( $(date +%s) - $(stat -c %Y "$c" 2>/dev/null || echo 0) ))
-    [ "$age" -lt 21600 ] && { cat "$c"; return 0; }
+    if [ "$age" -lt 21600 ]; then
+      v=$(cat "$c" 2>/dev/null)
+      if [[ "$v" =~ ^AS[0-9]+[[:space:]]+ ]]; then v="${v#${BASH_REMATCH[0]}}"; fi
+      printf '%s' "$v"; return 0
+    fi
   fi
   v=$(curl -4 -fsS --max-time 6 "http://ip-api.com/json/?fields=isp" 2>/dev/null \
       | sed -n 's/.*"isp":"\([^"]*\)".*/\1/p' | head -1)
+  if [[ "$v" =~ ^AS[0-9]+[[:space:]]+ ]]; then v="${v#${BASH_REMATCH[0]}}"; fi
   [ -z "$v" ] && v="-"
   printf '%s' "$v" > "$c" 2>/dev/null || true
   printf '%s' "$v"
@@ -3080,7 +3096,9 @@ print_proto_account_info() {
   # CITY ISP dari cache sysinfo.sh
   if [ -f "$ETC/.cache_sysinfo" ]; then
     city=$(grep "^CITY=" "$ETC/.cache_sysinfo" 2>/dev/null | cut -d= -f2 | head -1 | tr -d '\r\n'); [ -z "$city" ] && city="-"
-    isp=$(grep "^ISP=" "$ETC/.cache_sysinfo" 2>/dev/null | cut -d= -f2 | head -1 | tr -d '\r\n'); [ -z "$isp" ] && isp="-"
+    isp=$(grep "^ISP=" "$ETC/.cache_sysinfo" 2>/dev/null | cut -d= -f2 | head -1 | tr -d '\r\n')
+    if command -v _isp_clean >/dev/null 2>&1; then isp=$(_isp_clean "$isp"); fi
+    [ -z "$isp" ] && isp="-"
   else
     city=$(get_city_cached 2>/dev/null || echo "-"); [ -z "$city" ] && city="-"
     isp=$(get_isp_cached 2>/dev/null || echo "-"); [ -z "$isp" ] && isp="-"
@@ -12771,14 +12789,21 @@ lr_domain(){
   echo "unknown"
 }
 
+lr_isp_clean(){
+  local v="${1:-}"
+  v="${v#"${v%%[![:space:]]*}"}"
+  if [[ "$v" =~ ^AS[0-9]+[[:space:]]+ ]]; then v="${v#${BASH_REMATCH[0]}}"; fi
+  printf '%s' "$v"
+}
 lr_isp(){
   local ip="$1" c age out
   c="/tmp/.lr_isp_$ip"
   if [ -r "$c" ]; then age=$(( $(date +%s) - $(stat -c %Y "$c" 2>/dev/null || echo 0) ))
-    [ "$age" -lt 21600 ] && { cat "$c"; return; }; fi
+    if [ "$age" -lt 21600 ]; then out=$(cat "$c"); lr_isp_clean "$out"; return; fi; fi
   out=$(curl -4 -fsS --max-time 8 "http://ip-api.com/json/$ip?fields=isp,org,as" 2>/dev/null \
         | jq -r '.isp // .org // .as // empty' 2>/dev/null | head -1)
   [ -z "$out" ] && out="unknown"
+  out=$(lr_isp_clean "$out")
   printf '%s' "$out" > "$c" 2>/dev/null || true
   echo "$out"
 }
@@ -18693,7 +18718,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.29f"
+_mt_version="v26.12.29g"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
