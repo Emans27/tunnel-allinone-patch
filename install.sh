@@ -1041,7 +1041,7 @@ _xray_online_ips_api() {          # stdin: email per baris -> IP online (API)
   while IFS= read -r em; do
     [ -n "$em" ] || continue
     timeout 6 "$(_xray_bin)" api statsonlineiplist -s "$port" -email "$em" 2>/dev/null \
-      | python3 "$ONLINE_PY" api --window 0 2>/dev/null
+      | python3 "$ONLINE_PY" api --window "${ONLINE_WINDOW:-90}" 2>/dev/null
   done
 }
 
@@ -12823,7 +12823,7 @@ lr_online_cnt(){    # $1 = email penuh Xray, mis. "sunek-vless@tunnel"
   py=$(lr_online_py) || { echo 0; return; }
   command -v python3 >/dev/null 2>&1 || { echo 0; return; }
   ips=$(timeout 6 xray api statsonlineiplist -s "$XRAY_API_ADDR" -email "$em" 2>/dev/null \
-        | python3 "$py" api --window 0 2>/dev/null)
+        | python3 "$py" api --window "${LR_ONLINE_WINDOW:-90}" 2>/dev/null)
   [ -n "$ips" ] || ips=$(python3 "$py" log --log "$XRAY_ACCESS_LOG" --window "$LR_ONLINE_WINDOW" \
         --tail-bytes "$LR_ONLINE_TAIL_BYTES" --email "$em" 2>/dev/null)
   printf '%s\n' "$ips" | awk 'NF' | sort -u | wc -l | tr -d ' '
@@ -18585,7 +18585,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.29"
+_mt_version="v26.12.29a"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')

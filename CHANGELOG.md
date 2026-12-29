@@ -1,3 +1,11 @@
+## v26.12.29a — IP ONLINE ketat (window 90 detik)
+
+- Hitungan IP online menu Xray dan login-report sekarang memfilter timestamp
+  API Xray dengan window 90 detik (`ONLINE_WINDOW` / `LR_ONLINE_WINDOW`),
+  bukan `--window 0` yang mengambil semua IP lama di online-map.
+- Fallback log juga memakai 90 detik; IP yang tidak aktif dalam 90 detik
+  terakhir tidak dihitung lagi.
+
 ## v26.12.29 — Nginx worker_connections 16384 (stabilitas koneksi)
 
 - `worker_connections` dinaikkan 4096 -> 16384 (dengan `worker_rlimit_nofile 65535`)
