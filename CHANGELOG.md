@@ -1,3 +1,11 @@
+## v26.12.29e — fallback mirror apt saat mirror provider mati
+
+- Sebelum `apt-get update`, installer mengecek mirror di `/etc/apt/sources.list`;
+  jika tidak bisa diakses (timeout/404), sumber dibackup lalu fallback ke
+  `http://archive.ubuntu.com/ubuntu`. Mencegah install macet/gagal di
+  stunnel4, build-essential, bzip2, zlib1g-dev, unzip pada VPS dengan mirror
+  provider yang mati.
+
 ## v26.12.29d — Xray tetap terpasang tanpa unzip/apt
 
 - Setup Xray menyediakan `unzip` otomatis: symlink ke applet busybox, fallback

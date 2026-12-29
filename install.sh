@@ -359,9 +359,28 @@ APTEOF
 }
 _apt_quiesce
 
+# Mirror apt provider kadang mati (mis. mirror.biznetgio.com timeout) sehingga
+# apt update menggantung dan paket wajib (stunnel4/build-essential/unzip) gagal.
+# Cek cepat; bila mati, fallback ke archive.ubuntu.com dengan backup sumber lama.
+_apt_fix_mirror() {
+  command -v curl >/dev/null 2>&1 || return 0
+  [ -f /etc/apt/sources.list ] || return 0
+  local codename url base
+  codename=$(. /etc/os-release 2>/dev/null; echo "${VERSION_CODENAME:-${VERSION_ID:-}}")
+  url=$(awk '/^[[:space:]]*deb[[:space:]]+https?:\/\//{print $2; exit}' /etc/apt/sources.list 2>/dev/null)
+  [ -n "$url" ] && [ -n "$codename" ] || return 0
+  base=${url%%/dists/*}; base=${base%/}
+  if ! curl -fsSI --max-time 6 "$base/dists/$codename/InRelease" >/dev/null 2>&1; then
+    cp -a /etc/apt/sources.list "/etc/apt/sources.list.bak-mytunnel-$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
+    sed -i -E 's#https?://[^[:space:]]+/ubuntu#http://archive.ubuntu.com/ubuntu#g' /etc/apt/sources.list 2>/dev/null || true
+    echo -e "  ${YELLOW}[apt] mirror $base mati -> fallback archive.ubuntu.com${RESET}"
+  fi
+}
+
 if [[ "$NO_DEPS" = "0" && -z "$MYTUNNEL_PREFIX" ]]; then
   echo -e "${CYAN}[1/13] Install dependensi...${RESET}"
   _log "[1/13] apt deps"
+  _apt_fix_mirror
   apt-get update -y >/dev/null 2>&1 || true
   # bzip2 WAJIB: tar -xjf dipakai extract Dropbear 2019.78. Tanpa bzip2,
   # extract gagal dan pesannya menyesatkan ("Extract Dropbear gagal").
@@ -18671,7 +18690,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.29d"
+_mt_version="v26.12.29e"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
