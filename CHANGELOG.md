@@ -1,3 +1,9 @@
+## v26.12.29f — cache sysinfo (IP/CITY/ISP) di-reset saat install/restore
+
+- `.cache_sysinfo` tidak lagi terbawa dari backup VPS lain. Restore dan install
+  menghapus cache tersebut sehingga menu melakukan lookup ulang ke IP publik
+  VPS yang aktif (bukan menampilkan IP/ISP/CITY VPS lama selama TTL 1 jam).
+
 ## v26.12.29e — fallback mirror apt saat mirror provider mati
 
 - Sebelum `apt-get update`, installer mengecek mirror di `/etc/apt/sources.list`;

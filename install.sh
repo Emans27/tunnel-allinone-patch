@@ -404,6 +404,7 @@ mkdir -p "${BASE}/var/log/xray" 2>/dev/null || true
 touch "${BASE}/var/log/xray/access.log" "${BASE}/var/log/xray/error.log" 2>/dev/null || true
 chmod 644 "${BASE}/var/log/xray/"*.log 2>/dev/null || true
 echo -e "${CYAN}[3/13] Tulis config, lib, menu, setup, cron...${RESET}"
+rm -f "$ETC/.cache_sysinfo" 2>/dev/null || true
 [ -f "$ETC/config/brand.txt" ] || echo "SUNEK VPN" > "$ETC/config/brand.txt"
 # BAGIAN D-3: brand dari env/arg (non-interaktif) timpa jika ada
 # brand.txt yang sudah immutable (chattr +i) = permanen; --brand diabaikan.
@@ -17031,6 +17032,8 @@ _restore_apply() { # $1=arsip
 
   # 3) terapkan file + migrasi domain + akun
   _apply_files "$tmp"
+  # Cache sysinfo berisi IP/CITY/ISP VPS asal; jangan dipercaya setelah restore.
+  rm -f "$ETC/.cache_sysinfo" 2>/dev/null || true
   _domain_migrate "$tmp"
   # Pemulihan akun nyata: user Linux (password+expiry+lock) & client Xray
   # diselaraskan dari db hasil restore, lalu diverifikasi. Fallback lama hanya
@@ -18690,7 +18693,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.29e"
+_mt_version="v26.12.29f"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
