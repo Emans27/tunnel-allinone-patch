@@ -1,3 +1,11 @@
+## v26.12.29 — Nginx worker_connections 16384 (stabilitas koneksi)
+
+- `worker_connections` dinaikkan 4096 -> 16384 (dengan `worker_rlimit_nofile 65535`)
+  karena VPS 1 worker dengan trafik nyata sudah menembus 4096 slot, memicu
+  "worker_connections are not enough" dan reset koneksi Xray/WS.
+- Diterapkan di template `setup/nginx.sh`, `configure-final-443.sh`, dan diverifikasi
+  lewat `nginx -t` + reload.
+
 ## v26.12.28f — Trial cukup isi durasi; limit IP & bandwidth unlimited
 
 - Menu Trial SSH, VMess, VLESS, Trojan tidak lagi meminta Limit IP / Quota.

@@ -8243,7 +8243,7 @@ worker_processes auto;
 pid /run/nginx.pid;
 include /etc/nginx/modules-enabled/*.conf;
 worker_rlimit_nofile 65535;
-events { worker_connections 4096; }
+events { worker_connections 16384; }
 http {
   sendfile on;
   include /etc/nginx/mime.types;
@@ -18585,7 +18585,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.28f"
+_mt_version="v26.12.29"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
@@ -20001,7 +20001,7 @@ NGINX_CONF_DIR="/etc/nginx/conf.d"
 STUNNEL_CONF="/etc/stunnel/stunnel.conf"
 SYSCTL_CONF="/etc/sysctl.d/99-conntrack.conf"
 
-WORKER_CONNECTIONS_VALUE="4096"
+WORKER_CONNECTIONS_VALUE="16384"
 WORKER_RLIMIT_VALUE="65535"
 CONNTRACK_MAX="65536"
 CONNTRACK_TIMEOUT_ESTABLISHED="7200"
