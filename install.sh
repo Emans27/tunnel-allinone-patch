@@ -17422,7 +17422,33 @@ _apply_files() { # $1=dir hasil ekstrak
     mkdir -p "/$d" 2>/dev/null || true
     cp -a "$dir/$d/." "/$d/" 2>/dev/null || true
   done
-  [ -f "$dir/etc/ssh/sshd_config" ] && cp -f "$dir/etc/ssh/sshd_config" "$TAR_ROOT/etc/ssh/sshd_config" 2>/dev/null || true
+  if [ -f "$dir/etc/ssh/sshd_config" ]; then
+    cp -f "$dir/etc/ssh/sshd_config" "$TAR_ROOT/etc/ssh/sshd_config" 2>/dev/null || true
+    # Jangan biarkan restore membawa PasswordAuthentication no / drop-in cloudimg
+    # yang akan mengunci root setelah _do_restart me-restart ssh.
+    local _sc="$TAR_ROOT/etc/ssh/sshd_config" _sd="$TAR_ROOT/etc/ssh/sshd_config.d" _f _b
+    if [ -f "$_sc" ]; then
+      if grep -qE '^[[:space:]]*PasswordAuthentication[[:space:]]' "$_sc" 2>/dev/null; then
+        sed -i -E 's/^[[:space:]]*PasswordAuthentication[[:space:]].*/PasswordAuthentication yes/' "$_sc" 2>/dev/null || true
+      else
+        echo "PasswordAuthentication yes" >> "$_sc" 2>/dev/null || true
+      fi
+      if grep -qE '^[[:space:]]*PermitRootLogin[[:space:]]' "$_sc" 2>/dev/null; then
+        sed -i -E 's/^[[:space:]]*PermitRootLogin[[:space:]].*/PermitRootLogin yes/' "$_sc" 2>/dev/null || true
+      else
+        echo "PermitRootLogin yes" >> "$_sc" 2>/dev/null || true
+      fi
+    fi
+    if [ -d "$_sd" ]; then
+      [ -f "$_sd/99-mytunnel-harden.conf" ] && [ ! -f "$_sd/00-mytunnel-harden.conf" ] && mv -f "$_sd/99-mytunnel-harden.conf" "$_sd/00-mytunnel-harden.conf" 2>/dev/null || true
+      for _f in "$_sd"/*.conf; do
+        [ -f "$_f" ] || continue
+        _b=${_f##*/}
+        case "$_b" in *mytunnel-harden*) continue ;; esac
+        sed -i -E 's/^[[:space:]]*PasswordAuthentication[[:space:]]+no.*/PasswordAuthentication yes/' "$_f" 2>/dev/null || true
+      done
+    fi
+  fi
   [ -f "$dir/etc/default/dropbear" ] && cp -f "$dir/etc/default/dropbear" "$TAR_ROOT/etc/default/dropbear" 2>/dev/null || true
   if [ -d "$dir/etc/dropbear" ]; then
     mkdir -p "$TAR_ROOT/etc/dropbear" 2>/dev/null || true
@@ -19173,7 +19199,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.29n"
+_mt_version="v26.12.29o"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')

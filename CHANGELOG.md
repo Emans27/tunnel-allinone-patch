@@ -1,3 +1,10 @@
+## v26.12.29o — restore ikut normalisasi auth SSH
+
+- `features/backup.sh` setelah menyalin `sshd_config` hasil restore:
+  `PasswordAuthentication yes`, `PermitRootLogin yes`, drop-in non-harden
+  dinormalkan, harden lama 99 -> 00. Mencegah lockout saat `_do_restart`
+  me-restart ssh dengan config backup lama.
+
 ## v26.12.29n — fix akar lockout SSH: drop-in cloudimg PasswordAuthentication no
 
 - Akar masalah: `/etc/ssh/sshd_config.d/60-cloudimg-settings.conf` (image Ubuntu
