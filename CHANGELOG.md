@@ -10,6 +10,9 @@
   `RESTORE_OLD_ROOT_PASS` bila diset; jika tidak, password root tidak diubah
   dan peringatan dicetak.
 - Versi internal & tampilan disamakan menjadi `v26.12.29` (tanpa suffix huruf).
+- Dashboard login & menu: baris `Expiry In` dihapus; `Version` ditampilkan
+  sebagai `SUNEK-VPN v26.12.29` di tengah (center) tepat di bawah baris
+  `XRAY ON  SSH ON  NGINX : ON`, bukan kotak terpisah.
 - Restore lewat bot Telegram (kirim dokumen .zip/.tar.gz ke chat bot admin)
   sekarang juga menerapkan hash root dari arsip (password root VPS baru = VPS
   lama), menormalkan sshd_config/drop-in, dan reboot otomatis 5 detik setelah

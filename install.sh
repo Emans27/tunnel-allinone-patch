@@ -3851,7 +3851,7 @@ show_sysinfo() {
 }
 
 show_status() {
-  local xray sshws nginx xcol scol ncol
+  local xray sshws nginx xcol scol ncol version
   xray=$(svc_status xray 2>/dev/null || echo "OFF")
   sshws=$(svc_status ssh 2>/dev/null || echo "OFF")
   if [ "$sshws" = "OFF" ]; then sshws=$(svc_status dropbear 2>/dev/null || echo "OFF"); fi
@@ -3872,17 +3872,9 @@ show_status() {
   local _rpad=$(( BOX_W - ${#_s} - _pad )); [ "$_rpad" -lt 0 ] && _rpad=0
   printf "%s│${RESET}%*s%sXRAY${RESET} %-3s  %sSSH${RESET} %-3s  %sNGINX${RESET} : %-3s%*s%s│${RESET}\n" \
     "$BLUE" "$_pad" "" "$xcol" "$xray" "$scol" "$sshws" "$ncol" "$nginx" "$_rpad" "" "$BLUE"
-  _box_bottom
-}
-
-show_version() {
-  local version expiry
   version=$(cat "$BASE/config/version.txt" 2>/dev/null || cat /etc/mytunnel/config/version.txt 2>/dev/null || echo "v1.8.0")
   case "$version" in SUNEK-VPN*) ;; *) version="SUNEK-VPN $version" ;; esac
-  expiry=$(get_expiry 2>/dev/null || echo "-")
-  _box_top
-  _box_row "Version"   "$version"
-  _box_row "Expiry In" "$expiry"
+  center_in_box "$version" "$VALUE"
   _box_bottom
 }
 
@@ -4017,7 +4009,6 @@ while true; do
     show_header
     show_sysinfo
     show_status
-    show_version
     show_menu
     printf '%s' "${VALUE}Select From Options [1-8 or x] : ${RESET}"
   )
@@ -19214,12 +19205,10 @@ render_login_dashboard(){
   c_trojan=$(get_account_count trojan 2>/dev/null || echo 0)
 
   # version info
-  local version expiry
+  local version
   version=$(cat "$ETC_BASE/config/version.txt" 2>/dev/null || cat /etc/mytunnel/config/version.txt 2>/dev/null || echo "v1.8.0")
-  # Prefix SUNEK-VPN SAMA dengan menu -> show_version (dulu dashboard telanjang
-  # "v2026.x" sementara menu "SUNEK-VPN v2026.x", jadi terlihat beda versi).
+  # Prefix SUNEK-VPN sama dengan menu.
   case "$version" in SUNEK-VPN*) ;; *) version="SUNEK-VPN $version" ;; esac
-  expiry=$(get_expiry 2>/dev/null || echo "-")
 
   # === RENDER — semua baris di dalam kotak 60 kolom ===
   # _box_* dari lib/helpers.sh; kalau lib tak ada, definisi lokal di bawah dipakai
@@ -19281,6 +19270,7 @@ render_login_dashboard(){
   _box_mid
   printf "%s│${RESET}%*s%sXRAY${RESET} %-3s  %sSSH${RESET} %-3s  %sNGINX${RESET} : %-3s%*s%s│${RESET}\n" \
     "$BLUE" "$_spad" "" "$xcol" "$xray" "$scol" "$sshws" "$lcol" "$loadblc" "$_spad_r" "" "$BLUE"
+  center_in_box "$version" "$VALUE"
   _box_bottom
 
   # 5) jumlah akun
@@ -19292,12 +19282,6 @@ render_login_dashboard(){
   printf "%s│${RESET} ${CYAN}%-11s${RESET} : %s ${CYAN}%-38s${RESET} %s│${RESET}\n" "$BLUE" "VMESS"    "$(_box_val "$c_vmess" 3)" "ACCOUNT" "$BLUE"
   printf "%s│${RESET} ${CYAN}%-11s${RESET} : %s ${CYAN}%-38s${RESET} %s│${RESET}\n" "$BLUE" "VLESS"    "$(_box_val "$c_vless" 3)" "ACCOUNT" "$BLUE"
   printf "%s│${RESET} ${CYAN}%-11s${RESET} : %s ${CYAN}%-38s${RESET} %s│${RESET}\n" "$BLUE" "TROJAN"   "$(_box_val "$c_trojan" 3)" "ACCOUNT" "$BLUE"
-  _box_bottom
-
-  # 6) versi
-  _box_top
-  _box_row "Version"   "$version"
-  _box_row "Expiry In" "$expiry"
   _box_bottom
 
   # 7) hint + status update
