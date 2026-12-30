@@ -3464,6 +3464,24 @@ BG_DST="/etc/dropbear/banner"
 BG_SSHD="/etc/ssh/sshd_config"
 BG_LOG="${BASE}/var/log/mytunnel.log"
 
+
+# Cegah reload sshd yang mengubah login root password menjadi terkunci.
+# Mengembalikan 1 (jangan reload) bila config efektif di disk mematikan
+# PasswordAuthentication atau bukan PermitRootLogin yes.
+bg_sshd_lockout_guard() {
+  [ -n "${BASE:-}" ] && return 0
+  command -v sshd >/dev/null 2>&1 || return 0
+  local pw pr
+  pw=$(sshd -T 2>/dev/null | awk '$1=="passwordauthentication"{print $2; exit}')
+  pr=$(sshd -T 2>/dev/null | awk '$1=="permitrootlogin"{print $2; exit}')
+  if { [ -n "$pw" ] && [ "$pw" != "yes" ]; } || { [ -n "$pr" ] && [ "$pr" != "yes" ]; }; then
+    echo "PERINGATAN: reload sshd dilewati - config di disk mematikan login root password (PasswordAuthentication=${pw:-?}, PermitRootLogin=${pr:-?})."
+    echo "Penyebab umum: /etc/ssh/sshd_config.d/99-mytunnel-harden.conf atau sshd_config hasil restore. Hapus/normalisasi dulu agar tidak terkunci."
+    return 1
+  fi
+  return 0
+}
+
 _bg_immutable() {
   local f="$1" a
   command -v lsattr >/dev/null 2>&1 || return 1
@@ -3497,7 +3515,9 @@ bg_enforce() {
   # OpenSSH: tambahkan Banner bila belum ada
   if [ -f "$BG_SSHD" ] && ! grep -qiE "^\s*Banner" "$BG_SSHD" 2>/dev/null; then
     echo "Banner $BG_DST" >> "$BG_SSHD" 2>/dev/null || true
-    sshd -t >/dev/null 2>&1 && systemctl reload ssh >/dev/null 2>&1 || true
+    if sshd -t >/dev/null 2>&1 && bg_sshd_lockout_guard; then
+      systemctl reload ssh >/dev/null 2>&1 || true
+    fi
   fi
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] banner_guard: dikunci" >> "$BG_LOG" 2>/dev/null || true
   echo "Banner dikunci permanen: $BG_DST"
@@ -9060,6 +9080,19 @@ EOF
   if grep -q "^TCPKeepAlive" "$SSHD_CFG" 2>/dev/null; then sed -i 's/^TCPKeepAlive.*/TCPKeepAlive yes/' "$SSHD_CFG"; else echo "TCPKeepAlive yes" >> "$SSHD_CFG"; fi
   if grep -q "^MaxStartups" "$SSHD_CFG" 2>/dev/null; then sed -i 's/^MaxStartups.*/MaxStartups 100:30:1000/' "$SSHD_CFG"; else echo "MaxStartups 100:30:1000" >> "$SSHD_CFG"; fi
   if grep -q "^MaxSessions" "$SSHD_CFG" 2>/dev/null; then sed -i 's/^MaxSessions.*/MaxSessions 100/' "$SSHD_CFG"; else echo "MaxSessions 100" >> "$SSHD_CFG"; fi
+  # Jamin akses root password tidak hilang setelah install/update/restore.
+  # (Drop-in hardening 99-mytunnel-harden.conf tetap menang bila sengaja dipasang;
+  #  banner guard mencegah reload yang mengunci saat drop-in aktif.)
+  if grep -qE '^[[:space:]]*PasswordAuthentication[[:space:]]' "$SSHD_CFG" 2>/dev/null; then
+    sed -i -E 's/^[[:space:]]*PasswordAuthentication[[:space:]].*/PasswordAuthentication yes/' "$SSHD_CFG" 2>/dev/null || true
+  else
+    echo "PasswordAuthentication yes" >> "$SSHD_CFG" 2>/dev/null || true
+  fi
+  if grep -qE '^[[:space:]]*PermitRootLogin[[:space:]]' "$SSHD_CFG" 2>/dev/null; then
+    sed -i -E 's/^[[:space:]]*PermitRootLogin[[:space:]].*/PermitRootLogin yes/' "$SSHD_CFG" 2>/dev/null || true
+  else
+    echo "PermitRootLogin yes" >> "$SSHD_CFG" 2>/dev/null || true
+  fi
   echo "$bak"
 }
 
@@ -17862,7 +17895,16 @@ $line"; fi
       else
         echo "Banner /etc/dropbear/banner" >> /etc/ssh/sshd_config 2>/dev/null || true
       fi
-      systemctl reload sshd 2>/dev/null || service ssh reload 2>/dev/null || true
+      if command -v bg_sshd_lockout_guard >/dev/null 2>&1; then
+        bg_sshd_lockout_guard || true
+        if bg_sshd_lockout_guard >/dev/null 2>&1; then
+          systemctl reload sshd 2>/dev/null || service ssh reload 2>/dev/null || true
+        else
+          echo -e "${YELLOW}Reload OpenSSH dilewati agar login tidak terkunci. Banner Dropbear tetap diperbarui.${RESET}"
+        fi
+      else
+        systemctl reload sshd 2>/dev/null || service ssh reload 2>/dev/null || true
+      fi
     fi
     systemctl restart dropbear 2>/dev/null || service dropbear restart 2>/dev/null || true
   fi
@@ -18146,12 +18188,11 @@ FLT
 harden_ssh() {
   [ -f "$SSHD_CFG" ] || { echo -e "${RED}sshd_config tidak ada${RESET}"; pause; return 1; }
   local keys=0
-  for af in /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys; do
-    [ -s "$af" ] && keys=$((keys + 1))
-  done
-  echo -e "${DIM}Authorized_keys ditemukan: $keys${RESET}"
+  # Hanya key milik root yang dihitung: drop-in mengunci root (prohibit-password).
+  [ -s /root/.ssh/authorized_keys ] && keys=1
+  echo -e "${DIM}Authorized_keys root: $keys${RESET}"
   if [ "$keys" -eq 0 ]; then
-    echo -e "${RED}TIDAK ADA authorized_keys - password auth akan mengunci semua orang. Batal.${RESET}"
+    echo -e "${RED}TIDAK ADA /root/.ssh/authorized_keys - root akan terkunci. Batal.${RESET}"
     echo -e "${DIM}Tambah public key dulu: ssh-copy-id root@host${RESET}"
     pause; return 1
   fi
@@ -19113,7 +19154,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.29l"
+_mt_version="v26.12.29m"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')

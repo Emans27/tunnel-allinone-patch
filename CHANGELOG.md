@@ -1,3 +1,14 @@
+## v26.12.29m — cegah Change Banner mengunci SSH (guard reload sshd)
+
+- `bg_sshd_lockout_guard`: sebelum `reload sshd` (Edit Banner / banner permanen),
+  cek `sshd -T`; jika `PasswordAuthentication != yes` atau `PermitRootLogin != yes`
+  (mis. drop-in `99-mytunnel-harden.conf` atau sshd_config hasil restore), reload
+  dilewati dan peringatan dicetak. Banner Dropbear tetap diperbarui.
+- `setup/openssh.sh` kini menormalkan `PasswordAuthentication yes` dan
+  `PermitRootLogin yes` di sshd_config saat install/update/restore.
+- `security.sh harden_ssh` hanya menghitung `/root/.ssh/authorized_keys` (bukan
+  key user lain) sebelum mengunci root jadi key-only.
+
 ## v26.12.29l — SlowDNS ikuti binary multi-record (auto) VPS referensi
 
 - amd64 memakai binary `slowdns-server` multi-record (auto TXT/NULL/ST/FT/RX/VX)
