@@ -1,3 +1,16 @@
+## v26.12.29n — fix akar lockout SSH: drop-in cloudimg PasswordAuthentication no
+
+- Akar masalah: `/etc/ssh/sshd_config.d/60-cloudimg-settings.conf` (image Ubuntu
+  cloud) berisi `PasswordAuthentication no`; karena `Include` ada di atas,
+  aturan itu menang atas `PasswordAuthentication yes` di akhir sshd_config
+  (OpenSSH first-value-wins). Reload sshd oleh Change Banner/auto-update
+  membuat login root password mati.
+- `setup/openssh.sh` menormalkan semua drop-in non-harden (`PasswordAuthentication no`
+  -> `yes`); redis ini juga untuk VPS Ubuntu cloud lain.
+- Drop-in hardening mytunnel dipindah dari `99-mytunnel-harden.conf` ke
+  `00-mytunnel-harden.conf` agar tetap menang bila sengaja diaktifkan.
+- Guard reload banner tetap ada; Security revert menghapus kedua nama.
+
 ## v26.12.29m — cegah Change Banner mengunci SSH (guard reload sshd)
 
 - `bg_sshd_lockout_guard`: sebelum `reload sshd` (Edit Banner / banner permanen),

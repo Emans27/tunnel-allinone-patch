@@ -9093,6 +9093,23 @@ EOF
   else
     echo "PermitRootLogin yes" >> "$SSHD_CFG" 2>/dev/null || true
   fi
+  # Drop-in distro/cloud (mis. 60-cloudimg-settings.conf) memuat
+  # PasswordAuthentication no dan menang karena Include ada di atas (first-value-wins).
+  # Normalisasi semua drop-in non-harden; harden mytunnel dipindah ke 00- agar tetap menang.
+  if [ -d "$SSHD_D" ]; then
+    if [ -f "$SSHD_D/99-mytunnel-harden.conf" ] && [ ! -f "$SSHD_D/00-mytunnel-harden.conf" ]; then
+      mv -f "$SSHD_D/99-mytunnel-harden.conf" "$SSHD_D/00-mytunnel-harden.conf" 2>/dev/null || true
+    fi
+    local _df _db
+    for _df in "$SSHD_D"/*.conf; do
+      [ -f "$_df" ] || continue
+      _db=${_df##*/}
+      case "$_db" in *mytunnel-harden*) continue ;; esac
+      if grep -qE '^[[:space:]]*PasswordAuthentication[[:space:]]+no' "$_df" 2>/dev/null; then
+        sed -i -E 's/^[[:space:]]*PasswordAuthentication[[:space:]]+no.*/PasswordAuthentication yes/' "$_df" 2>/dev/null || true
+      fi
+    done
+  fi
   echo "$bak"
 }
 
@@ -17896,8 +17913,7 @@ $line"; fi
         echo "Banner /etc/dropbear/banner" >> /etc/ssh/sshd_config 2>/dev/null || true
       fi
       if command -v bg_sshd_lockout_guard >/dev/null 2>&1; then
-        bg_sshd_lockout_guard || true
-        if bg_sshd_lockout_guard >/dev/null 2>&1; then
+        if bg_sshd_lockout_guard; then
           systemctl reload sshd 2>/dev/null || service ssh reload 2>/dev/null || true
         else
           echo -e "${YELLOW}Reload OpenSSH dilewati agar login tidak terkunci. Banner Dropbear tetap diperbarui.${RESET}"
@@ -18215,7 +18231,7 @@ harden_ssh() {
   fi
   # drop-in lebih aman: tidak menyentuh baris lain, menang karena Include di atas
   mkdir -p "$SSHD_D" 2>/dev/null || true
-  drop="$SSHD_D/99-mytunnel-harden.conf"
+  drop="$SSHD_D/00-mytunnel-harden.conf"
   cat > "$drop" 2>/dev/null <<'HARD'
 # mytunnel SSH hardening - dikelola installer (hapus file ini untuk revert)
 PermitRootLogin prohibit-password
@@ -18253,11 +18269,14 @@ HARD
 }
 
 revert_ssh() {
-  local drop="$SSHD_D/99-mytunnel-harden.conf"
-  [ -f "$drop" ] || { echo -e "${DIM}Tidak ada drop-in hardening${RESET}"; pause; return; }
+  local drop="$SSHD_D/00-mytunnel-harden.conf"
+  if [ ! -f "$drop" ] && [ ! -f "$SSHD_D/99-mytunnel-harden.conf" ]; then
+    echo -e "${DIM}Tidak ada drop-in hardening${RESET}"; pause; return
+  fi
+  drop="$SSHD_D/00-mytunnel-harden.conf"
   if ! fh_need_confirm "Revert hardening SSH (password auth kembali aktif)?"; then echo "Batal"; pause; return; fi
-  rm -f "$drop" 2>/dev/null || true
-  sshd -t 2>/dev/null && systemctl reload sshd 2>/dev/null || true
+  rm -f "$SSHD_D/00-mytunnel-harden.conf" "$SSHD_D/99-mytunnel-harden.conf" 2>/dev/null || true
+  sshd -t 2>/dev/null && systemctl reload sshd 2>/dev/null || systemctl reload ssh 2>/dev/null || true
   echo -e "${GREEN}Hardening dihapus${RESET}"
   fh_log "security: ssh hardening reverted"
   pause
@@ -19154,7 +19173,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.29m"
+_mt_version="v26.12.29n"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
