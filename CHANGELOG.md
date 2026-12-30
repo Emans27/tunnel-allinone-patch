@@ -10,6 +10,9 @@
   `RESTORE_OLD_ROOT_PASS` bila diset; jika tidak, password root tidak diubah
   dan peringatan dicetak.
 - Versi internal & tampilan disamakan menjadi `v26.12.29` (tanpa suffix huruf).
+- Menu utama: di bawah baris `XRAY ON  SSH ON  NGINX : ON` ditambahkan
+  ringkasan jumlah akun (SSH/OVPN, VMESS, VLESS, TROJAN) dengan font kecil
+  (dim), lalu `SUNEK-VPN v26.12.29` di bawahnya tetap center.
 - Dashboard login & menu: baris `Expiry In` dihapus; `Version` ditampilkan
   sebagai `SUNEK-VPN v26.12.29` di tengah (center) tepat di bawah baris
   `XRAY ON  SSH ON  NGINX : ON`, bukan kotak terpisah (dengan satu baris

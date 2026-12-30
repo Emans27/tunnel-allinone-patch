@@ -3851,7 +3851,7 @@ show_sysinfo() {
 }
 
 show_status() {
-  local xray sshws nginx xcol scol ncol version
+  local xray sshws nginx xcol scol ncol version c_ssh c_vmess c_vless c_trojan
   xray=$(svc_status xray 2>/dev/null || echo "OFF")
   sshws=$(svc_status ssh 2>/dev/null || echo "OFF")
   if [ "$sshws" = "OFF" ]; then sshws=$(svc_status dropbear 2>/dev/null || echo "OFF"); fi
@@ -3874,6 +3874,12 @@ show_status() {
     "$BLUE" "$_pad" "" "$xcol" "$xray" "$scol" "$sshws" "$ncol" "$nginx" "$_rpad" "" "$BLUE"
   version=$(cat "$BASE/config/version.txt" 2>/dev/null || cat /etc/mytunnel/config/version.txt 2>/dev/null || echo "v1.8.0")
   case "$version" in SUNEK-VPN*) ;; *) version="SUNEK-VPN $version" ;; esac
+  c_ssh=$(get_account_count ssh 2>/dev/null || echo 0)
+  c_vmess=$(get_account_count vmess 2>/dev/null || echo 0)
+  c_vless=$(get_account_count vless 2>/dev/null || echo 0)
+  c_trojan=$(get_account_count trojan 2>/dev/null || echo 0)
+  center_in_box "" "$VALUE"
+  center_in_box "AKUN  SSH/OVPN $c_ssh   VMESS $c_vmess   VLESS $c_vless   TROJAN $c_trojan" "$DIM"
   center_in_box "" "$VALUE"
   center_in_box "$version" "$VALUE"
   _box_bottom
