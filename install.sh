@@ -3764,6 +3764,15 @@ _live_loop() {
   done
 }
 
+# Hentikan live bar (dipakai saat Ctrl+C / keluar) supaya tidak ada proses yatim.
+_menu_live_stop() {
+  if [ -n "${_live_pid:-}" ]; then
+    kill "$_live_pid" 2>/dev/null
+    wait "$_live_pid" 2>/dev/null
+    _live_pid=""
+  fi
+}
+
 show_header() {
   local brand
   # get_brand butuh ETC_BASE; tanpa ini judul kotak kosong
@@ -3968,6 +3977,21 @@ dispatch() {
   esac
 }
 
+# Supervisor: Ctrl+C di submenu/feature menghentikan proses anak lalu
+# menjalankan ulang menu ini (bukan keluar ke shell root).
+if [ "${MYTUNNEL_MENU_WRAPPED:-0}" != "1" ]; then
+  trap ':' INT
+  while :; do
+    MYTUNNEL_MENU_WRAPPED=1 bash "${BASH_SOURCE[0]}" "$@"
+    _menu_rc=$?
+    [ "$_menu_rc" -eq 0 ] && break
+    [ "$_menu_rc" -eq 130 ] || break
+  done
+  exit 0
+fi
+trap '_menu_live_stop' EXIT
+trap '_menu_live_stop; exit 130' INT
+
 while true; do
   # Render ke buffer dulu: isi & warna sama, tapi posisi baris CPU/RAM bisa
   # dihitung tepat untuk kursor-up ANSI (layar pendek/tergulung tetap aman).
@@ -3991,9 +4015,9 @@ while true; do
     _live_loop "$_off_cpu" &
     _live_pid=$!
   fi
-  read -r choice || { [ -n "$_live_pid" ] && { kill "$_live_pid" 2>/dev/null; wait "$_live_pid" 2>/dev/null; }; break; }
+  read -r choice || { _menu_live_stop; break; }
   # stop bar sebelum submenu (dan sebelum pesan menu berikutnya)
-  if [ -n "$_live_pid" ]; then kill "$_live_pid" 2>/dev/null; wait "$_live_pid" 2>/dev/null; fi
+  _menu_live_stop
   dispatch "$choice"
 done
 
@@ -19015,7 +19039,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.29h"
+_mt_version="v26.12.29i"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')

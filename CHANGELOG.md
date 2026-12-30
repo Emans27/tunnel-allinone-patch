@@ -1,3 +1,11 @@
+## v26.12.29i — Ctrl+C di submenu kembali ke menu
+
+- `menu/main.sh` kini memakai supervisor + trap SIGINT: Ctrl+C di submenu
+  (features, menu akun, advanced, dll) menghentikan proses anak lalu
+  menjalankan ulang menu utama, tidak lagi keluar ke shell `root@...:~#`.
+- Live bar CPU/RAM dibersihkan lewat trap EXIT/INT agar tidak meninggalkan
+  proses latar.
+
 ## v26.12.29h — Routing Xray: OutBounds VMESS/VLESS/TROJAN
 
 - Menu Routing Xray baru: pilih VMESS/VLESS/TROJAN → Add OutBounds / Delete
