@@ -1,3 +1,10 @@
+## v26.12.29k — SlowDNS: ganti tipe record restart service + catatan HTTP Custom
+
+- `slowdns_change_rtype` kini menulis ulang unit systemd, restart service, dan
+  rollback config bila service gagal aktif (sebelumnya hanya mengubah file CONF
+  tanpa restart sehingga unit tetap memakai tipe lama).
+- Catatan di menu/help: HTTP Custom / SlowDNS publik (dnstt) memakai tipe TXT.
+
 ## v26.12.29j — SlowDNS: release binary tersedia + fallback upstream
 
 - Release `dnstt-multi` sekarang berisi `slowdns-server-linux-amd64` dan

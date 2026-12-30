@@ -15619,6 +15619,7 @@ _slowdns_dns_help(){
       echo -e "  ${DIM}Buat SRV: _tunnel._udp.<domain> -> 10 10 53 ${ns}. (jalur alternatif saat blokir ketat).${RESET}" ;;
   esac
   echo
+  echo -e "  ${DIM}HTTP Custom/HTTP Injector (SlowDNS publik/dnstt) memakai tipe TXT.${RESET}"
   echo -e "  ${DIM}Aplikasi klien yang punya pilihan Type (Automatic/TXT/NULL/dll) otomatis cocok.${RESET}"
 }
 
@@ -15683,7 +15684,7 @@ slowdns_install(){
   case "$ssh_port" in
     53|5300) echo -e "${RED}Port $ssh_port dipakai SlowDNS sendiri (53/5300). Pakai 22 atau 10004.${RESET}"; return 1 ;;
   esac
-  echo -e "Tipe record: 1)TXT 2)NULL 3)CNAME 4)NS 5)MX 6)SRV  [1]"
+  echo -e "Tipe record: 1)TXT 2)NULL 3)CNAME 4)NS 5)MX 6)SRV  [1]  (HTTP Custom/SlowDNS publik: pilih 1 TXT)"
   read -rp " Pilih [1-6]: " _rt
   case "${_rt:-1}" in
     2) rtype="NULL" ;; 3) rtype="CNAME" ;; 4) rtype="NS" ;;
@@ -15925,7 +15926,7 @@ slowdns_change_ns(){
   _slowdns_dns_help
 }
 
-# ganti tipe record saja (tanpa sentuh domain/keys)
+# ganti tipe record saja (tanpa sentuh domain/keys) + tulis ulang unit & restart
 slowdns_change_rtype(){
   [ -f "$CONF" ] || { echo -e "${RED}SlowDNS belum terinstall${RESET}"; return 1; }
   _slowdns_read_conf
@@ -15938,9 +15939,30 @@ slowdns_change_rtype(){
     4) rtype="NS" ;; 5) rtype="MX" ;; 6) rtype="SRV" ;;
     *) echo "Batal"; return ;;
   esac
+  local bak="$CONF.bak-$(date +%Y%m%d-%H%M%S)"
+  cp -a "$CONF" "$bak" 2>/dev/null || true
   sed -i "s|^RTYPE=.*|RTYPE=\"$rtype\"|" "$CONF" 2>/dev/null || true
-  _slowdns_log "slowdns: tipe record -> $rtype"
+  _slowdns_log "slowdns: tipe record -> $rtype (backup $bak)"
   echo -e "${GREEN}Tipe record: $rtype${RESET}"
+  if [ -n "$MYTUNNEL_PREFIX" ]; then
+    _slowdns_write_unit >/dev/null 2>&1 || true
+    echo -e "${YELLOW}[TEST MODE] unit ditulis ulang${RESET}"
+  else
+    _slowdns_write_unit >/dev/null 2>&1 || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl restart "$SERVICE" >/dev/null 2>&1 || true
+    sleep 1
+    if systemctl is-active --quiet "$SERVICE" 2>/dev/null; then
+      echo -e "${GREEN}Service restarted OK${RESET}"
+    else
+      echo -e "${RED}Service gagal start — rollback config${RESET}"
+      cp -a "$bak" "$CONF" 2>/dev/null || true
+      _slowdns_write_unit >/dev/null 2>&1 || true
+      systemctl daemon-reload >/dev/null 2>&1 || true
+      systemctl restart "$SERVICE" >/dev/null 2>&1 || true
+      return 1
+    fi
+  fi
   _slowdns_dns_help
 }
 
@@ -19058,7 +19080,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.29j"
+_mt_version="v26.12.29k"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
