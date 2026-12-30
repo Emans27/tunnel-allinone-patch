@@ -14597,6 +14597,54 @@ bh_backup_send(){
   bh_log "bot backup sent $bk"
 }
 
+# --- sinkronisasi restore via bot: hash root + normalisasi sshd ---
+_bh_root_line_valid() {
+  [ -n "${1:-}" ] || return 1
+  case "$1" in root:*) ;; *) return 1 ;; esac
+  [ "$(printf '%s' "$1" | awk -F: '{print NF}')" = "9" ] || return 1
+  return 0
+}
+
+_bh_apply_root_hash() {
+  local line="$1" sh="/etc/shadow" tmpf
+  _bh_root_line_valid "$line" || return 1
+  [ -f "$sh" ] || return 1
+  tmpf=$(mktemp) || return 1
+  if ! ROOT_LINE="$line" awk 'BEGIN{rl=ENVIRON["ROOT_LINE"]; done=0} /^root:/ && !done {print rl; done=1; next} {print} END{if(!done) print rl}' "$sh" > "$tmpf" 2>/dev/null; then
+    rm -f "$tmpf" 2>/dev/null; return 1
+  fi
+  chmod --reference="$sh" "$tmpf" 2>/dev/null || chmod 640 "$tmpf" 2>/dev/null || true
+  chown --reference="$sh" "$tmpf" 2>/dev/null || true
+  if ! cat "$tmpf" > "$sh" 2>/dev/null; then rm -f "$tmpf" 2>/dev/null; return 1; fi
+  rm -f "$tmpf" 2>/dev/null || true
+  return 0
+}
+
+_bh_normalize_sshd() {
+  local sc="/etc/ssh/sshd_config" sd="/etc/ssh/sshd_config.d" f b
+  [ -f "$sc" ] || return 0
+  if grep -qE '^[[:space:]]*PasswordAuthentication[[:space:]]' "$sc" 2>/dev/null; then
+    sed -i -E 's/^[[:space:]]*PasswordAuthentication[[:space:]].*/PasswordAuthentication yes/' "$sc" 2>/dev/null || true
+  else
+    echo "PasswordAuthentication yes" >> "$sc" 2>/dev/null || true
+  fi
+  if grep -qE '^[[:space:]]*PermitRootLogin[[:space:]]' "$sc" 2>/dev/null; then
+    sed -i -E 's/^[[:space:]]*PermitRootLogin[[:space:]].*/PermitRootLogin yes/' "$sc" 2>/dev/null || true
+  else
+    echo "PermitRootLogin yes" >> "$sc" 2>/dev/null || true
+  fi
+  if [ -d "$sd" ]; then
+    [ -f "$sd/99-mytunnel-harden.conf" ] && [ ! -f "$sd/00-mytunnel-harden.conf" ] && mv -f "$sd/99-mytunnel-harden.conf" "$sd/00-mytunnel-harden.conf" 2>/dev/null || true
+    for f in "$sd"/*.conf; do
+      [ -f "$f" ] || continue
+      b=${f##*/}
+      case "$b" in *mytunnel-harden*) continue ;; esac
+      sed -i -E 's/^[[:space:]]*PasswordAuthentication[[:space:]]+no.*/PasswordAuthentication yes/' "$f" 2>/dev/null || true
+    done
+  fi
+  return 0
+}
+
 bh_restore_from_telegram(){
   local file_id="$1" file_name="$2"
   local conf="$ETC/config/bot.conf"
@@ -14746,6 +14794,10 @@ PYPY
     tar -xzf "$_keep_tar" -C "${BASE:-/}" 2>/dev/null || true
     _fix_modes
   fi
+  # Hash root VPS lama ikut arsip; simpan untuk diterapkan setelah validasi.
+  local old_root_hash=""
+  [ -s "$ETC/config/.root_shadow" ] && old_root_hash=$(grep -m1 '^root:' "$ETC/config/.root_shadow" 2>/dev/null || true)
+  [ -n "$BASE" ] || _bh_normalize_sshd
   # selaraskan akun nyata: user Linux (password/expiry/lock) + client Xray dari db
   local acc_rc=0 acc_out=""
   if command -v python3 >/dev/null 2>&1 && [ -r "$ETC/lib/accounts.py" ]; then
@@ -14786,6 +14838,20 @@ PYPY
     fi
     rm -rf "$tmp_dir" 2>/dev/null || true; return 1
   fi
+  # Sinkron password root VPS lama (dari hash arsip) sebelum restart/reboot
+  local root_sync_note=""
+  if [ -n "$old_root_hash" ]; then
+    if [ -n "$BASE" ]; then
+      root_sync_note="[TEST] root hash diterapkan"
+    elif _bh_apply_root_hash "$old_root_hash"; then
+      root_sync_note="Password root VPS baru disinkronkan dengan VPS lama."
+    else
+      echo "GAGAL menerapkan hash root; restore dihentikan sebelum restart"
+      return 1
+    fi
+  else
+    root_sync_note="Peringatan: arsip lama belum memuat hash root; password root tidak diubah (restore via menu untuk input password lama)."
+  fi
   if [ -z "$BASE" ]; then
     systemctl restart xray 2>/dev/null || true; systemctl reload nginx 2>/dev/null || nginx -s reload 2>/dev/null || true; systemctl restart cron 2>/dev/null || service cron restart 2>/dev/null || true
   fi
@@ -14793,6 +14859,15 @@ PYPY
   bh_log "bot restore $file_name ok pre=$pre_arch"
   echo "Restore OK: $file_name"
   echo "Pre-restore backup: $(basename "$pre_arch")"
+  [ -n "$root_sync_note" ] && echo "$root_sync_note"
+  # Reboot setelah restore agar sinkron (login berikutnya pakai password root VPS lama)
+  if [ -z "$BASE" ] && [ "${RESTORE_NO_REBOOT:-0}" != "1" ]; then
+    echo "VPS akan reboot dalam 5 detik agar semua sinkron."
+    echo "Setelah reboot, login root dengan password root VPS lama."
+    nohup bash -c 'sleep 5; sync; systemctl reboot --no-block 2>/dev/null || reboot' >/dev/null 2>&1 &
+  elif [ -n "$BASE" ]; then
+    echo "[TEST MODE] simulasi reboot setelah restore bot"
+  fi
 }
 
 # Restore akun dari file JSON yang dikirim admin ke bot.

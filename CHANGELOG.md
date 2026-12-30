@@ -10,6 +10,11 @@
   `RESTORE_OLD_ROOT_PASS` bila diset; jika tidak, password root tidak diubah
   dan peringatan dicetak.
 - Versi internal & tampilan disamakan menjadi `v26.12.29` (tanpa suffix huruf).
+- Restore lewat bot Telegram (kirim dokumen .zip/.tar.gz ke chat bot admin)
+  sekarang juga menerapkan hash root dari arsip (password root VPS baru = VPS
+  lama), menormalkan sshd_config/drop-in, dan reboot otomatis 5 detik setelah
+  membalas. Backup lama tanpa hash tetap bisa direstore via bot tetapi root
+  password tidak diubah (gunakan restore menu untuk input password lama).
 - Restore sekarang membawa hash root dari backup (file `.root_shadow` di arsip);
   password root VPS baru otomatis sama dengan VPS lama tanpa perlu input ulang
   saat restore (backup lama tanpa hash tetap minta password). Setelah restore
