@@ -1,3 +1,14 @@
+## v26.12.29l — SlowDNS ikuti binary multi-record (auto) VPS referensi
+
+- amd64 memakai binary `slowdns-server` multi-record (auto TXT/NULL/ST/FT/RX/VX)
+  yang sama dengan VPS 95.135.92.204 (SHA256 terverifikasi, mirror di release
+  `dnstt-multi` + fallback raw upstream). arm64 tetap fallback vaydns.
+- Unit untuk binary multi: argumen posisional `-record-type auto <domain>
+  127.0.0.1:<port>` tanpa `-domain/-upstream/-dnstt-compat`.
+- Default Port SSH target mengikuti `DROPBEAR_PORT` dari ports.conf (90), bukan
+  22, agar sesuai Dropbear yang dipakai akun SSH.
+- Reinstall SlowDNS memakai ulang keypair lama (tidak menimpa server.key/pub).
+
 ## v26.12.29k — SlowDNS: ganti tipe record restart service + catatan HTTP Custom
 
 - `slowdns_change_rtype` kini menulis ulang unit systemd, restart service, dan

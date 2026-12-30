@@ -15476,6 +15476,11 @@ SERVICE="mytunnel-slowdns"
 
 # Binary multi-record (vaydns fork). Fallback URL bila release tak terjangkau.
 SLOWDNS_REL="https://github.com/Emans27/tunnel-allinone-patch/releases/download/dnstt-multi"
+# Binary "multi-record" (auto TXT/NULL/CNAME/... ; kompatibel HTTP Custom) untuk amd64.
+SLOWDNS_MULTI_REL="$SLOWDNS_REL/slowdns-server-multi-linux-amd64"
+SLOWDNS_MULTI_RAW="https://raw.githubusercontent.com/sunekugg/tunelv2/main/bin/slowdns-server-linux-amd64"
+SHA_MULTI_AMD64="0a0a024f6fe98d79c2f67563b46cdfa0ac9431abef6697cd291d4c9860d71343"
+# vaydns upstream sebagai fallback arm64/arsitektur lain.
 SHA_AMD64="d5ee3483d80d14a186f00e332d2b4cf805e84e862fed0fd31342a9a3478dbc38"
 SHA_ARM64="8ebb70258ed510a3cf9a38e2d0cb7f8ad48fb1814a790bb7c483945f3035ea35"
 
@@ -15490,9 +15495,18 @@ _slowdns_arch(){
   esac
 }
 
+_slowdns_multi_urls(){
+  echo "$SLOWDNS_MULTI_REL"
+  echo "$SLOWDNS_MULTI_RAW"
+}
+
 _slowdns_urls(){
   local a; a=$(_slowdns_arch)
   [ -z "$a" ] && return 1
+  if [ "$a" = "amd64" ]; then
+    _slowdns_multi_urls
+    return 0
+  fi
   echo "$SLOWDNS_REL/slowdns-server-linux-$a"
   # fallback upstream rilis v0.3.0 (binary identik, diverifikasi SHA256)
   echo "https://github.com/net2share/vaydns/releases/download/v0.3.0/vaydns-server-linux-$a"
@@ -15500,6 +15514,11 @@ _slowdns_urls(){
 
 _slowdns_url(){
   _slowdns_urls 2>/dev/null | head -1
+}
+
+_slowdns_is_multi(){
+  local bin; bin=$(_slowdns_bin)
+  [ -x "$bin" ] && "$bin" -h 2>&1 | grep -q 'DNS mode: auto'
 }
 
 _slowdns_sha(){
@@ -15542,6 +15561,12 @@ _slowdns_read_conf(){
 # lama agar kompatibel aplikasi SlowDNS/DNSTT yang beredar.
 _slowdns_args(){
   _slowdns_read_conf
+  # Binary multi-record (gaya VPS referensi): domain & upstream POSISIONAL,
+  # record-type auto (menangani TXT/NULL/etc dari HTTP Custom).
+  if _slowdns_is_multi; then
+    echo "-udp :5300 -privkey-file $KEYDIR/server.key -mtu ${MTU:-1232} -record-type auto ${NS_DOMAIN:-} 127.0.0.1:${SSH_PORT:-22}"
+    return 0
+  fi
   local rt; rt=$(printf '%s' "${RTYPE:-TXT}" | tr '[:upper:]' '[:lower:]')
   local args="-udp :5300 -privkey-file $KEYDIR/server.key -domain ${NS_DOMAIN:-} -upstream 127.0.0.1:${SSH_PORT:-22} -record-type $rt"
   [ -n "${FALLBACK:-}" ] && args="$args -fallback $FALLBACK"
@@ -15624,8 +15649,9 @@ _slowdns_dns_help(){
 }
 
 _slowdns_download(){
-  local bin sha
-  bin=$(_slowdns_bin); sha=$(_slowdns_sha)
+  local bin sha a
+  bin=$(_slowdns_bin); a=$(_slowdns_arch)
+  if [ "$a" = "amd64" ]; then sha="$SHA_MULTI_AMD64"; else sha=$(_slowdns_sha); fi
   local urls=() u got ok=0
   if ! mapfile -t urls < <(_slowdns_urls) || [ "${#urls[@]}" -eq 0 ]; then
     echo -e "${RED}Arsitektur $(uname -m) belum didukung binary SlowDNS${RESET}"
@@ -15668,17 +15694,22 @@ _slowdns_download(){
 
 slowdns_install(){
   echo -e "${CYAN}=== Install SlowDNS (multi-record) ===${RESET}"
-  echo -e "${DIM}Binary: vaydns multi-record, unduh dari release repo patch + SHA256${RESET}"
+  echo -e "${DIM}Binary: SlowDNS multi-record (auto TXT/NULL/...), unduh dari release repo patch + SHA256${RESET}"
   local ns ssh_port rtype fb
   echo -ne "NS domain (contoh ns.example.com): "
   read -r ns
   ns=$(echo "$ns" | tr -d ' \n' | tr '[:upper:]' '[:lower:]')
   [ -z "$ns" ] && { echo "Batal"; return; }
   if ! _slowdns_valid_ns "$ns"; then echo -e "${RED}Format NS domain tidak valid${RESET}"; return 1; fi
-  echo -ne "Port SSH target [22]: "
+  local def_ssh=90 _dp=""
+  if [ -f "$BASE/config/ports.conf" ]; then
+    _dp=$(grep -E '^DROPBEAR_PORT=' "$BASE/config/ports.conf" 2>/dev/null | tail -1 | cut -d= -f2 | tr -dc '0-9')
+    [ -n "$_dp" ] && def_ssh="$_dp"
+  fi
+  echo -ne "Port SSH target [$def_ssh]: "
   read -r ssh_port
   ssh_port=$(echo "$ssh_port" | tr -dc '0-9' | head -c 5)
-  [ -z "$ssh_port" ] && ssh_port=22
+  [ -z "$ssh_port" ] && ssh_port="$def_ssh"
   if [ "$ssh_port" -lt 1 ] || [ "$ssh_port" -gt 65535 ] 2>/dev/null; then echo -e "${RED}Port harus 1-65535${RESET}"; return 1; fi
   # 53/5300 milik SlowDNS sendiri -> upstream ke situ = loop, tunnel mustahil konek
   case "$ssh_port" in
@@ -15701,7 +15732,9 @@ slowdns_install(){
 
   echo -e "${CYAN}Generate keypair...${RESET}"
   local bin; bin=$(_slowdns_bin)
-  if [ -n "$MYTUNNEL_PREFIX" ]; then
+  if [ -s "$KEYDIR/server.key" ] && [ -s "$KEYDIR/server.pub" ]; then
+    echo -e "${DIM}Keypair sudah ada, dipakai ulang.${RESET}"
+  elif [ -n "$MYTUNNEL_PREFIX" ]; then
     head -c 32 /dev/urandom | base64 | tr -d '\n' | head -c 64 > "$KEYDIR/server.key" 2>/dev/null || true
     head -c 32 /dev/urandom | base64 | tr -d '\n' | head -c 64 > "$KEYDIR/server.pub" 2>/dev/null || true
   else
@@ -19080,7 +19113,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.29k"
+_mt_version="v26.12.29l"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
