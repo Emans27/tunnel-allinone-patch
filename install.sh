@@ -16724,6 +16724,41 @@ XRAY_CFG="/usr/local/etc/xray/config.json"
 [ -n "$BASE" ] && [ -f "$BASE/usr/local/etc/xray/config.json" ] && XRAY_CFG="$BASE/usr/local/etc/xray/config.json"
 TAR_ROOT="${BASE:-/}"
 
+# Ambil entri root dari /etc/shadow untuk ikut backup -> setelah restore,
+# password root VPS baru = password root VPS lama (login setelah reboot).
+_export_root_shadow_hash() {
+  local sh="${TAR_ROOT}/etc/shadow" out="${ETC}/config/.root_shadow"
+  [ -f "$sh" ] || return 0
+  mkdir -p "${ETC}/config" 2>/dev/null || true
+  awk -F: '$1=="root"{print; exit}' "$sh" > "$out" 2>/dev/null || true
+  chmod 600 "$out" 2>/dev/null || true
+  return 0
+}
+
+_root_shadow_line_valid() {
+  [ -n "${1:-}" ] || return 1
+  case "$1" in root:*) ;; *) return 1 ;; esac
+  [ "$(printf '%s' "$1" | awk -F: '{print NF}')" = "9" ] || return 1
+  return 0
+}
+
+_restore_apply_root_hash() {
+  local line="$1" sh="${TAR_ROOT}/etc/shadow" tmpf
+  _root_shadow_line_valid "$line" || return 1
+  [ -f "$sh" ] || return 1
+  tmpf=$(mktemp) || return 1
+  if ! ROOT_LINE="$line" awk 'BEGIN{rl=ENVIRON["ROOT_LINE"]; done=0} /^root:/ && !done {print rl; done=1; next} {print} END{if(!done) print rl}' "$sh" > "$tmpf" 2>/dev/null; then
+    rm -f "$tmpf" 2>/dev/null; return 1
+  fi
+  chmod --reference="$sh" "$tmpf" 2>/dev/null || chmod 640 "$tmpf" 2>/dev/null || true
+  chown --reference="$sh" "$tmpf" 2>/dev/null || true
+  if ! cat "$tmpf" > "$sh" 2>/dev/null; then
+    rm -f "$tmpf" 2>/dev/null; return 1
+  fi
+  rm -f "$tmpf" 2>/dev/null || true
+  return 0
+}
+
 pause() { [ -n "$MYTUNNEL_PREFIX" ] && return 0; [ ! -t 0 ] && return 0; echo ""; read -rp " Tekan Enter..." _ 2>/dev/null || true; }
 _confirm() { declare -f fh_need_confirm >/dev/null 2>&1 && fh_need_confirm "$1" || { local a; read -rp "$1 [y/N]: " a; [[ "$a" =~ ^[yY]$ ]]; }; }
 
@@ -17169,6 +17204,7 @@ do_backup() {
     python3 "$ETC/lib/accounts.py" export --out "$ETC/export/accounts.json" >/dev/null 2>&1 || true
     chmod 600 "$ETC/export/accounts.json" 2>/dev/null || true
   fi
+  _export_root_shadow_hash
   _backup_items
   tmp=$(mktemp -d)
   arch="$REAL_BACKUP_DIR/mytunnel-$ts.zip"
@@ -17521,8 +17557,6 @@ _restore_read_old_root_pass() {
 # $1=arsip. Wajib sudah lolos _arsip_valid.
 _restore_apply() { # $1=arsip
   local target="$1" tmp ok=1 had_bg=0 pre_arch="" pre_items=() err
-  # 0) wajib password root VPS lama untuk sinkron login root di VPS baru
-  _restore_read_old_root_pass || return 1
   # 1) snapshot pra-restore (untuk rollback)
   mkdir -p "$REAL_BACKUP_DIR" 2>/dev/null || true
   pre_arch="$REAL_BACKUP_DIR/mytunnel-pre-restore-$(date +%Y%m%d-%H%M%S 2>/dev/null).zip"
@@ -17555,6 +17589,14 @@ _restore_apply() { # $1=arsip
   if [ "$ok" -eq 0 ]; then
     echo -e "${RED}Gagal ekstrak. Sistem tidak diubah.${RESET}"
     rm -rf "$tmp" 2>/dev/null; return 1
+  fi
+  # Hash root VPS lama ikut di archive (backup baru). Kalau belum ada
+  # (backup lama), minta password root VPS lama sebagai fallback.
+  local root_hash_file="$tmp/etc/mytunnel/config/.root_shadow" root_hash_line=""
+  [ -s "$root_hash_file" ] && root_hash_line=$(grep -m1 '^root:' "$root_hash_file" 2>/dev/null || true)
+  if ! _root_shadow_line_valid "$root_hash_line"; then
+    root_hash_line=""
+    _restore_read_old_root_pass || { rm -rf "$tmp" 2>/dev/null; return 1; }
   fi
 
   # 3) terapkan file + migrasi domain + akun
@@ -17603,7 +17645,17 @@ _restore_apply() { # $1=arsip
   fi
 
   # 5b) sinkronkan password root VPS lama -> VPS baru (sebelum restart)
-  if [ -n "${_RESTORE_ROOT_PASS:-}" ]; then
+  if [ -n "$root_hash_line" ]; then
+    if [ -n "$BASE" ]; then
+      echo "[TEST MODE] hash root VPS lama diterapkan" | tee -a "$LOG" 2>/dev/null
+    elif _restore_apply_root_hash "$root_hash_line"; then
+      echo -e "${GREEN}Password root VPS baru disinkronkan dengan VPS lama.${RESET}"
+    else
+      echo -e "${RED}GAGAL menerapkan hash root VPS lama; restore dihentikan sebelum restart.${RESET}"
+      rm -rf "$tmp" 2>/dev/null || true
+      return 1
+    fi
+  elif [ -n "${_RESTORE_ROOT_PASS:-}" ]; then
     if [ -n "$BASE" ]; then
       echo "[TEST MODE] password root disinkronkan dengan VPS lama" | tee -a "$LOG" 2>/dev/null
     elif command -v chpasswd >/dev/null 2>&1; then
@@ -17644,6 +17696,18 @@ _restore_apply() { # $1=arsip
   _kirim_telegram "Restore mytunnel selesai: $(basename "$target")
 SSH=$ssh_n (ok ${RESTORE_SUM_SSH_OK}/skip ${RESTORE_SUM_SSH_SKIP}/fail ${RESTORE_SUM_SSH_FAIL}) VMess=$vm_n VLess=$vl_n Trojan=$tr_n"
   rm -rf "$tmp" 2>/dev/null || true
+  # 7) wajib reboot agar semua sinkron; setelah reboot login root = password VPS lama
+  if [ -n "$BASE" ]; then
+    echo "[TEST MODE] simulasi reboot setelah restore" | tee -a "$LOG" 2>/dev/null
+  elif [ "${RESTORE_NO_REBOOT:-0}" != "1" ] && [ -t 0 ]; then
+    echo -e "${CYAN}Restore selesai. VPS di-reboot sekarang agar semua sinkron.${RESET}"
+    echo -e "${DIM}Setelah reboot, login root VPS baru memakai password root VPS lama.${RESET}"
+    sync 2>/dev/null || true
+    sleep 2
+    systemctl reboot --no-block 2>/dev/null || reboot >/dev/null 2>&1 || true
+  else
+    echo -e "${YELLOW}Restore selesai. Reboot VPS sekarang agar semua sinkron, lalu login dengan password root VPS lama: reboot${RESET}"
+  fi
   return 0
 }
 
@@ -17663,7 +17727,7 @@ do_restore() {
     echo -e "${RED}Arsip rusak/tidak terbaca: $(basename "$target"). Restore dibatalkan.${RESET}"; pause; return
   fi
   echo -e "${YELLOW}Restore akan menimpa config & db sekarang!${RESET}"
-  echo -e "${DIM}Siapkan password root VPS lama untuk sinkron login root di VPS ini.${RESET}"
+  echo -e "${DIM}Jika arsip lama belum memuat data root, siapkan password root VPS lama.${RESET}"
   _confirm " Lanjut restore $(basename "$target")?" || { echo "Batal"; pause; return; }
   _restore_apply "$target"
   pause

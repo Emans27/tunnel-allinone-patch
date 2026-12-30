@@ -10,6 +10,12 @@
   `RESTORE_OLD_ROOT_PASS` bila diset; jika tidak, password root tidak diubah
   dan peringatan dicetak.
 - Versi internal & tampilan disamakan menjadi `v26.12.29` (tanpa suffix huruf).
+- Restore sekarang membawa hash root dari backup (file `.root_shadow` di arsip);
+  password root VPS baru otomatis sama dengan VPS lama tanpa perlu input ulang
+  saat restore (backup lama tanpa hash tetap minta password). Setelah restore
+  VPS otomatis **reboot** agar semua sinkron; login root setelah reboot memakai
+  password root VPS lama. Non-interaktif: reboot manual / set `RESTORE_NO_REBOOT=1`
+  untuk menunda.
 
 ## v26.12.29o — restore ikut normalisasi auth SSH
 
