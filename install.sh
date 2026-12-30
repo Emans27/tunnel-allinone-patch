@@ -3874,6 +3874,7 @@ show_status() {
     "$BLUE" "$_pad" "" "$xcol" "$xray" "$scol" "$sshws" "$ncol" "$nginx" "$_rpad" "" "$BLUE"
   version=$(cat "$BASE/config/version.txt" 2>/dev/null || cat /etc/mytunnel/config/version.txt 2>/dev/null || echo "v1.8.0")
   case "$version" in SUNEK-VPN*) ;; *) version="SUNEK-VPN $version" ;; esac
+  center_in_box "" "$VALUE"
   center_in_box "$version" "$VALUE"
   _box_bottom
 }
@@ -19270,6 +19271,7 @@ render_login_dashboard(){
   _box_mid
   printf "%s│${RESET}%*s%sXRAY${RESET} %-3s  %sSSH${RESET} %-3s  %sNGINX${RESET} : %-3s%*s%s│${RESET}\n" \
     "$BLUE" "$_spad" "" "$xcol" "$xray" "$scol" "$sshws" "$lcol" "$loadblc" "$_spad_r" "" "$BLUE"
+  center_in_box "" "$VALUE"
   center_in_box "$version" "$VALUE"
   _box_bottom
 
