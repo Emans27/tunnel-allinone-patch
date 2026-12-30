@@ -1,3 +1,16 @@
+## v26.12.29 — bersihkan dashboard + sinkron password root saat restore
+
+- Dashboard login & menu: baris `Client Name : SUNEK` dihapus; kotak version
+  tetap rapi (`Version     : SUNEK-VPN v26.12.29`, `Expiry In`).
+- Restore (menu Backup -> Restore, lokal/URL): WAJIB memasukkan password root
+  VPS lama (input tersembunyi, diulang untuk konfirmasi) sebelum restore.
+  Password root VPS baru disetel ke password tersebut via `chpasswd` setelah
+  validasi config, sebelum service di-restart, jadi login root VPS baru sinkron
+  dengan VPS lama. Restore non-interaktif (bot) memakai env
+  `RESTORE_OLD_ROOT_PASS` bila diset; jika tidak, password root tidak diubah
+  dan peringatan dicetak.
+- Versi internal & tampilan disamakan menjadi `v26.12.29` (tanpa suffix huruf).
+
 ## v26.12.29o — restore ikut normalisasi auth SSH
 
 - `features/backup.sh` setelah menyalin `sshd_config` hasil restore:

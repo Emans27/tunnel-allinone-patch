@@ -562,7 +562,7 @@ _box_val() {
 
 # baris dalam kotak, "label : nilai" rata kiri (label lebar tetap -> titik dua sejajar)
 _box_row() {
-  # label 11 (muat "Client Name"), value 42 -> total isi = 1+11+3+42+1 = 58
+  # label 11, value 42 -> total isi = 1+11+3+42+1 = 58
   local label="${1:-}" value="${2:-}"
   printf "%s│${RESET} ${CYAN}%-11s${RESET} : %s %s│${RESET}\n" \
     "$BLUE" "$label" "$(_box_val "$value")" "$BLUE"
@@ -3876,15 +3876,13 @@ show_status() {
 }
 
 show_version() {
-  local version client expiry
+  local version expiry
   version=$(cat "$BASE/config/version.txt" 2>/dev/null || cat /etc/mytunnel/config/version.txt 2>/dev/null || echo "v1.8.0")
   case "$version" in SUNEK-VPN*) ;; *) version="SUNEK-VPN $version" ;; esac
-  client="SUNEK"
   expiry=$(get_expiry 2>/dev/null || echo "-")
   _box_top
-  _box_row "Version"     "$version"
-  _box_row "Client Name" "$client"
-  _box_row "Expiry In"   "$expiry"
+  _box_row "Version"   "$version"
+  _box_row "Expiry In" "$expiry"
   _box_bottom
 }
 
@@ -17488,10 +17486,43 @@ _show_status() {
   done
 }
 
+
+# Minta password root VPS lama (wajib di menu interaktif) agar password root
+# VPS baru ikut tersinkron dan bisa dipakai login setelah restore.
+_restore_read_old_root_pass() {
+  _RESTORE_ROOT_PASS="${RESTORE_OLD_ROOT_PASS:-}"
+  unset RESTORE_OLD_ROOT_PASS 2>/dev/null || true
+  if [ -n "${_RESTORE_ROOT_PASS:-}" ]; then return 0; fi
+  if [ -n "${BASE:-}" ]; then _RESTORE_ROOT_PASS="test-root-pass"; return 0; fi
+  if [ ! -t 0 ]; then
+    echo -e "${YELLOW}Peringatan: restore non-interaktif - password root tidak disinkronkan (set RESTORE_OLD_ROOT_PASS jika perlu).${RESET}"
+    return 0
+  fi
+  local p1 p2
+  echo -e "${CYAN}Sinkron login root: masukkan password root VPS lama.${RESET}"
+  while true; do
+    printf " Password root VPS lama (kosong = batal): "
+    if ! IFS= read -rs p1; then echo; return 1; fi
+    echo
+    [ -z "$p1" ] && { echo -e "${YELLOW}Restore dibatalkan (password root VPS lama wajib diisi).${RESET}"; return 1; }
+    printf " Ulangi password root VPS lama: "
+    if ! IFS= read -rs p2; then echo; return 1; fi
+    echo
+    if [ "$p1" = "$p2" ]; then
+      _RESTORE_ROOT_PASS="$p1"
+      unset p1 p2
+      return 0
+    fi
+    echo -e "${RED}Password tidak cocok, ulangi.${RESET}"
+  done
+}
+
 # ---------- alur restore inti (dipakai do_restore & _restore_from_url) ----------
 # $1=arsip. Wajib sudah lolos _arsip_valid.
 _restore_apply() { # $1=arsip
   local target="$1" tmp ok=1 had_bg=0 pre_arch="" pre_items=() err
+  # 0) wajib password root VPS lama untuk sinkron login root di VPS baru
+  _restore_read_old_root_pass || return 1
   # 1) snapshot pra-restore (untuk rollback)
   mkdir -p "$REAL_BACKUP_DIR" 2>/dev/null || true
   pre_arch="$REAL_BACKUP_DIR/mytunnel-pre-restore-$(date +%Y%m%d-%H%M%S 2>/dev/null).zip"
@@ -17571,6 +17602,24 @@ _restore_apply() { # $1=arsip
     rm -rf "$tmp" 2>/dev/null; return 1
   fi
 
+  # 5b) sinkronkan password root VPS lama -> VPS baru (sebelum restart)
+  if [ -n "${_RESTORE_ROOT_PASS:-}" ]; then
+    if [ -n "$BASE" ]; then
+      echo "[TEST MODE] password root disinkronkan dengan VPS lama" | tee -a "$LOG" 2>/dev/null
+    elif command -v chpasswd >/dev/null 2>&1; then
+      if printf 'root:%s\n' "$_RESTORE_ROOT_PASS" | chpasswd 2>/dev/null; then
+        echo -e "${GREEN}Password root VPS baru disinkronkan dengan VPS lama.${RESET}"
+      else
+        echo -e "${RED}GAGAL menyetel password root VPS lama; restore dihentikan sebelum restart.${RESET}"
+        unset _RESTORE_ROOT_PASS
+        rm -rf "$tmp" 2>/dev/null || true
+        return 1
+      fi
+    else
+      echo -e "${YELLOW}chpasswd tidak tersedia; password root tidak diubah.${RESET}"
+    fi
+  fi
+  unset _RESTORE_ROOT_PASS 2>/dev/null || true
   # 6) restart + ringkasan
   if [ -n "$BASE" ]; then
     echo "[TEST MODE] simulasi restart layanan" | tee -a "$LOG" 2>/dev/null
@@ -17614,6 +17663,7 @@ do_restore() {
     echo -e "${RED}Arsip rusak/tidak terbaca: $(basename "$target"). Restore dibatalkan.${RESET}"; pause; return
   fi
   echo -e "${YELLOW}Restore akan menimpa config & db sekarang!${RESET}"
+  echo -e "${DIM}Siapkan password root VPS lama untuk sinkron login root di VPS ini.${RESET}"
   _confirm " Lanjut restore $(basename "$target")?" || { echo "Batal"; pause; return; }
   _restore_apply "$target"
   pause
@@ -19025,13 +19075,11 @@ render_login_dashboard(){
   c_trojan=$(get_account_count trojan 2>/dev/null || echo 0)
 
   # version info
-  local version client expiry
+  local version expiry
   version=$(cat "$ETC_BASE/config/version.txt" 2>/dev/null || cat /etc/mytunnel/config/version.txt 2>/dev/null || echo "v1.8.0")
   # Prefix SUNEK-VPN SAMA dengan menu -> show_version (dulu dashboard telanjang
   # "v2026.x" sementara menu "SUNEK-VPN v2026.x", jadi terlihat beda versi).
   case "$version" in SUNEK-VPN*) ;; *) version="SUNEK-VPN $version" ;; esac
-  # Client Name: label brand, bukan IP VPS
-  client="SUNEK"
   expiry=$(get_expiry 2>/dev/null || echo "-")
 
   # === RENDER — semua baris di dalam kotak 60 kolom ===
@@ -19109,9 +19157,8 @@ render_login_dashboard(){
 
   # 6) versi
   _box_top
-  _box_row "Version"     "$version"
-  _box_row "Client Name" "$client"
-  _box_row "Expiry In"   "$expiry"
+  _box_row "Version"   "$version"
+  _box_row "Expiry In" "$expiry"
   _box_bottom
 
   # 7) hint + status update
@@ -19199,7 +19246,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.29o"
+_mt_version="v26.12.29"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
