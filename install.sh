@@ -15476,8 +15476,8 @@ SERVICE="mytunnel-slowdns"
 
 # Binary multi-record (vaydns fork). Fallback URL bila release tak terjangkau.
 SLOWDNS_REL="https://github.com/Emans27/tunnel-allinone-patch/releases/download/dnstt-multi"
-SHA_AMD64="5bcbb9843ab112e195a41ab69334e05c9591675be7067a93e85ce28b3972e58f"
-SHA_ARM64="8755e68cc7a0b725da78d811f90670c7042375ad5a9abef400bf6c1c8af959b"
+SHA_AMD64="d5ee3483d80d14a186f00e332d2b4cf805e84e862fed0fd31342a9a3478dbc38"
+SHA_ARM64="8ebb70258ed510a3cf9a38e2d0cb7f8ad48fb1814a790bb7c483945f3035ea35"
 
 # daftar tipe record yang didukung + cara aplikasi klien memakainya
 RECORD_TYPES="TXT NULL CNAME NS MX SRV"
@@ -15490,10 +15490,16 @@ _slowdns_arch(){
   esac
 }
 
-_slowdns_url(){
+_slowdns_urls(){
   local a; a=$(_slowdns_arch)
   [ -z "$a" ] && return 1
   echo "$SLOWDNS_REL/slowdns-server-linux-$a"
+  # fallback upstream rilis v0.3.0 (binary identik, diverifikasi SHA256)
+  echo "https://github.com/net2share/vaydns/releases/download/v0.3.0/vaydns-server-linux-$a"
+}
+
+_slowdns_url(){
+  _slowdns_urls 2>/dev/null | head -1
 }
 
 _slowdns_sha(){
@@ -15539,7 +15545,11 @@ _slowdns_args(){
   local rt; rt=$(printf '%s' "${RTYPE:-TXT}" | tr '[:upper:]' '[:lower:]')
   local args="-udp :5300 -privkey-file $KEYDIR/server.key -domain ${NS_DOMAIN:-} -upstream 127.0.0.1:${SSH_PORT:-22} -record-type $rt"
   [ -n "${FALLBACK:-}" ] && args="$args -fallback $FALLBACK"
-  [ "${DNSTT_COMPAT:-1}" = "1" ] && args="$args -dnstt-compat"
+  # -dnstt-compat hanya untuk TXT (binary memaksa record-type txt saat compat);
+  # tipe NULL/CNAME/NS/MX/SRV butuh mode native vaydns.
+  if [ "${DNSTT_COMPAT:-1}" = "1" ] && [ "$rt" = "txt" ]; then
+    args="$args -dnstt-compat"
+  fi
   [ -n "${MTU:-}" ] && args="$args -mtu ${MTU}"
   echo "$args"
 }
@@ -15613,32 +15623,40 @@ _slowdns_dns_help(){
 }
 
 _slowdns_download(){
-  local bin url sha
-  bin=$(_slowdns_bin); url=$(_slowdns_url); sha=$(_slowdns_sha)
-  if [ -z "$url" ]; then
+  local bin sha
+  bin=$(_slowdns_bin); sha=$(_slowdns_sha)
+  local urls=() u got ok=0
+  if ! mapfile -t urls < <(_slowdns_urls) || [ "${#urls[@]}" -eq 0 ]; then
     echo -e "${RED}Arsitektur $(uname -m) belum didukung binary SlowDNS${RESET}"
     return 1
   fi
   if [ -n "$MYTUNNEL_PREFIX" ]; then
-    echo -e "${YELLOW}[TEST MODE] Simulasi unduh $url -> $bin${RESET}"
+    echo -e "${YELLOW}[TEST MODE] Simulasi unduh ${urls[0]} -> $bin${RESET}"
     printf '#!/bin/bash\necho slowdns-sim\n' > "$bin" 2>/dev/null || true
     chmod 755 "$bin" 2>/dev/null || true
     return 0
   fi
   mkdir -p "$(dirname "$bin")" 2>/dev/null || true
   local tmp; tmp=$(mktemp 2>/dev/null || echo "/tmp/slowdns.$$")
-  if ! curl -fsSL --max-time 120 "$url" -o "$tmp" 2>/dev/null && ! wget -qO "$tmp" "$url" 2>/dev/null; then
+  for u in "${urls[@]}"; do
+    [ -n "$u" ] || continue
     rm -f "$tmp" 2>/dev/null || true
-    echo -e "${RED}Unduh SlowDNS server gagal: $url${RESET}"
+    if curl -fsSL --max-time 120 "$u" -o "$tmp" 2>/dev/null || wget -qO "$tmp" "$u" 2>/dev/null; then
+      got=$(sha256sum "$tmp" 2>/dev/null | awk '{print $1}')
+      if [ -n "$sha" ] && [ "$got" != "$sha" ]; then
+        echo -e "${YELLOW}Checksum tidak cocok dari $u, mencoba sumber lain...${RESET}"
+        rm -f "$tmp" 2>/dev/null || true
+        continue
+      fi
+      ok=1; break
+    fi
+    rm -f "$tmp" 2>/dev/null || true
+  done
+  if [ "$ok" != "1" ]; then
+    echo -e "${RED}Unduh SlowDNS server gagal:${RESET}"
+    for u in "${urls[@]}"; do echo -e "  ${DIM}- $u${RESET}"; done
     echo -e "${YELLOW}Cek koneksi VPS ke github.com / releases${RESET}"
-    return 1
-  fi
-  local got; got=$(sha256sum "$tmp" 2>/dev/null | awk '{print $1}')
-  if [ -n "$sha" ] && [ "$got" != "$sha" ]; then
     rm -f "$tmp" 2>/dev/null || true
-    echo -e "${RED}Checksum SlowDNS tidak cocok — unduhan dibatalkan${RESET}"
-    echo -e "${DIM}harap: $sha${RESET}"
-    echo -e "${DIM}dapat: $got${RESET}"
     return 1
   fi
   install -m 755 "$tmp" "$bin" 2>/dev/null || { mv -f "$tmp" "$bin" && chmod 755 "$bin"; }
@@ -15678,6 +15696,22 @@ slowdns_install(){
 
   mkdir -p "$KEYDIR" "$(dirname "$(_slowdns_bin)")" "$(dirname "$CONF")" 2>/dev/null || true
 
+  _slowdns_download || return 1
+
+  echo -e "${CYAN}Generate keypair...${RESET}"
+  local bin; bin=$(_slowdns_bin)
+  if [ -n "$MYTUNNEL_PREFIX" ]; then
+    head -c 32 /dev/urandom | base64 | tr -d '\n' | head -c 64 > "$KEYDIR/server.key" 2>/dev/null || true
+    head -c 32 /dev/urandom | base64 | tr -d '\n' | head -c 64 > "$KEYDIR/server.pub" 2>/dev/null || true
+  else
+    if ! "$bin" -gen-key -privkey-file "$KEYDIR/server.key" -pubkey-file "$KEYDIR/server.pub" >/dev/null 2>&1; then
+      echo -e "${RED}Generate keypair gagal${RESET}"
+      return 1
+    fi
+  fi
+  chmod 600 "$KEYDIR/server.key" 2>/dev/null || true
+  chmod 644 "$KEYDIR/server.pub" 2>/dev/null || true
+
   # port 53: matikan stub systemd-resolved bila aktif
   local resolved_bak=""
   if [ -f /etc/systemd/resolved.conf ] && grep -qE '^\s*#?\s*DNSStubListener=yes' /etc/systemd/resolved.conf 2>/dev/null; then
@@ -15702,21 +15736,6 @@ slowdns_install(){
     fi
   fi
 
-  _slowdns_download || { [ -n "$resolved_bak" ] && [ -f "$resolved_bak" ] && cp -a "$resolved_bak" /etc/systemd/resolved.conf 2>/dev/null; return 1; }
-
-  echo -e "${CYAN}Generate keypair...${RESET}"
-  local bin; bin=$(_slowdns_bin)
-  if [ -n "$MYTUNNEL_PREFIX" ]; then
-    head -c 32 /dev/urandom | base64 | tr -d '\n' | head -c 64 > "$KEYDIR/server.key" 2>/dev/null || true
-    head -c 32 /dev/urandom | base64 | tr -d '\n' | head -c 64 > "$KEYDIR/server.pub" 2>/dev/null || true
-  else
-    if ! "$bin" -gen-key -privkey-file "$KEYDIR/server.key" -pubkey-file "$KEYDIR/server.pub" >/dev/null 2>&1; then
-      echo -e "${RED}Generate keypair gagal${RESET}"
-      return 1
-    fi
-  fi
-  chmod 600 "$KEYDIR/server.key" 2>/dev/null || true
-  chmod 644 "$KEYDIR/server.pub" 2>/dev/null || true
 
   cat > "$CONF" <<CFEOF
 NS_DOMAIN="$ns"
@@ -19039,7 +19058,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.29i"
+_mt_version="v26.12.29j"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')

@@ -1,3 +1,16 @@
+## v26.12.29j — SlowDNS: release binary tersedia + fallback upstream
+
+- Release `dnstt-multi` sekarang berisi `slowdns-server-linux-amd64` dan
+  `slowdns-server-linux-arm64` (vaydns multi-record), SHA256 di installer
+  diperbarui sesuai binary release.
+- Unduhan SlowDNS mencoba release repo patch dulu lalu fallback ke rilis
+  upstream vaydns v0.3.0 (binary identik, SHA256 diverifikasi). Pesan gagal
+  menampilkan daftar URL.
+- Unduhan binary + generate keypair dilakukan sebelum menonaktifkan stub
+  systemd-resolved, jadi kegagalan tidak mengubah DNS VPS.
+- `-dnstt-compat` hanya dipakai untuk tipe TXT; tipe NULL/CNAME/NS/MX/SRV
+  memakai mode native vaydns agar record-type tidak dipaksa jadi TXT.
+
 ## v26.12.29i — Ctrl+C di submenu kembali ke menu
 
 - `menu/main.sh` kini memakai supervisor + trap SIGINT: Ctrl+C di submenu
