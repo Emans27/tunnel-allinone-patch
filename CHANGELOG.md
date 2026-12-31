@@ -1,3 +1,16 @@
+## v26.12.31 — (repo public) fix CITY/ISP, notifikasi expired, SlowDNS reboot
+
+- `lib/sysinfo.sh` / `lib/notify.sh`: CITY/ISP tidak lagi meng-cache `-` saat
+  API gagal; timeout longgar, paksa IPv4, fallback ipinfo.io -> ip-api.com.
+- `cron/autoexpire_xray.sh`, `cron/autoexpire.sh`, `lib/notify.sh`: expiry
+  harus `YYYY-MM-DD`; entri `0`/kosong tidak dihapus/dinotifkan; notifikasi
+  dedup user sehingga `Total` sesuai dan tidak ada baris palsu `| 0`.
+- `advanced/slowdns.sh`: unit `mytunnel-slowdns.service` menjalankan
+  `ExecStartPre` untuk memasang ulang iptables NAT `UDP 53 -> 5300` setiap
+  start + `CAP_NET_ADMIN`, sehingga redirect bertahan setelah reboot.
+- URL repo/install/auto-update/SlowDNS tetap memakai repo public
+  `Emans27/tunnel-allinone-patch` (install seperti semula, tanpa token).
+
 ## v26.12.29 — bersihkan dashboard + sinkron password root saat restore
 
 - Dashboard login & menu: baris `Client Name : SUNEK` dihapus; kotak version

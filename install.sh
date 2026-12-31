@@ -684,14 +684,23 @@ get_swap() { free -m 2>/dev/null | awk '/^Swap:/ {print $2"M"}'; }
 get_uptime() { uptime -p 2>/dev/null | sed 's/up //' || awk '{printf "%d hours, %d minutes", $1/3600, ($1%3600)/60}' /proc/uptime 2>/dev/null; }
 get_domain() { [ -f "${ETC_BASE}/config/domain.txt" ] && head -1 "${ETC_BASE}/config/domain.txt" 2>/dev/null | tr -d '\n' || echo "-"; }
 get_ip_cached() {
-  if _cache_valid; then local c; c=$(_cache_get IP); [ -n "$c" ] && echo "$c" && return 0; fi
+  if _cache_valid; then local c; c=$(_cache_get IP); [ -n "$c" ] && [ "$c" != "-" ] && echo "$c" && return 0; fi
   # prefer IPv4: -4 paksa curl A record; fallback lokal difilter IPv6
-  local ip; ip=$(curl -s4 --max-time 3 ifconfig.me 2>/dev/null || curl -s4 --max-time 3 ipinfo.io/ip 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')
-  ip=$(echo "$ip" | tr -d ' \n' | grep -Eo '[0-9]+(\.[0-9]+){3}' | head -1); [ -z "$ip" ] && ip="-"; _cache_set IP "$ip"; echo "$ip"
+  local ip; ip=$(curl -s4 --max-time 4 ifconfig.me 2>/dev/null || curl -s4 --max-time 4 ipinfo.io/ip 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')
+  ip=$(echo "$ip" | tr -d ' \n' | grep -Eo '[0-9]+(\.[0-9]+){3}' | head -1); [ -z "$ip" ] && ip="-"
+  [ "$ip" != "-" ] && _cache_set IP "$ip"
+  echo "$ip"
 }
 get_city_cached() {
-  if _cache_valid; then local c; c=$(_cache_get CITY); [ -n "$c" ] && echo "$c" && return 0; fi
-  local city; city=$(curl -s --max-time 3 ipinfo.io/city 2>/dev/null | tr -d '\n' | head -c 32); [ -z "$city" ] && city="-"; _cache_set CITY "$city"; echo "$city"
+  if _cache_valid; then local c; c=$(_cache_get CITY); [ -n "$c" ] && [ "$c" != "-" ] && echo "$c" && return 0; fi
+  local city=""
+  city=$(curl -4 -sS --max-time 5 ipinfo.io/city 2>/dev/null | tr -d '\r\n' | head -c 32)
+  if [ -z "$city" ]; then
+    city=$(curl -4 -sS --max-time 5 "http://ip-api.com/json/?fields=city" 2>/dev/null | sed -n 's/.*"city":"\([^"]*\)".*/\1/p' | tr -d '\r\n' | head -c 32)
+  fi
+  [ -z "$city" ] && city="-"
+  [ "$city" != "-" ] && _cache_set CITY "$city"
+  echo "$city"
 }
 # "AS133800 PT Biznet ..." -> "PT Biznet ..." (buang prefix nomor AS)
 _isp_clean() {
@@ -703,10 +712,16 @@ _isp_clean() {
 get_isp_cached() {
   if _cache_valid; then
     local c; c=$(_cache_get ISP); c=$(_isp_clean "$c")
-    [ -n "$c" ] && echo "$c" && return 0
+    [ -n "$c" ] && [ "$c" != "-" ] && echo "$c" && return 0
   fi
-  local isp; isp=$(curl -s --max-time 3 ipinfo.io/org 2>/dev/null | head -c 80 | tr -d '\n')
-  isp=$(_isp_clean "$isp"); [ -z "$isp" ] && isp="-"; _cache_set ISP "$isp"; echo "$isp"
+  local isp=""
+  isp=$(curl -4 -sS --max-time 5 ipinfo.io/org 2>/dev/null | head -c 80 | tr -d '\r\n')
+  if [ -z "$isp" ]; then
+    isp=$(curl -4 -sS --max-time 5 "http://ip-api.com/json/?fields=isp" 2>/dev/null | sed -n 's/.*"isp":"\([^"]*\)".*/\1/p' | head -c 80 | tr -d '\r\n')
+  fi
+  isp=$(_isp_clean "$isp"); [ -z "$isp" ] && isp="-"
+  [ "$isp" != "-" ] && _cache_set ISP "$isp"
+  echo "$isp"
 }
 _traffic_iface() { local i; i=$(ip -o -4 route show default 2>/dev/null | awk '{print $5; exit}'); [ -z "$i" ] && i=$(ip route get 8.8.8.8 2>/dev/null | awk '{print $5; exit}'); [ -z "$i" ] && i=eth0; echo "$i"; }
 # ponytail: WIB day bucket; upgrade to TZ-aware (date +%Z) if vnstat gets --timezone
@@ -1999,14 +2014,17 @@ ntf_isp() {  # cache 6 jam, fallback "-"
     if [ "$age" -lt 21600 ]; then
       v=$(cat "$c" 2>/dev/null)
       if [[ "$v" =~ ^AS[0-9]+[[:space:]]+ ]]; then v="${v#${BASH_REMATCH[0]}}"; fi
-      printf '%s' "$v"; return 0
+      if [ -n "$v" ] && [ "$v" != "-" ]; then printf '%s' "$v"; return 0; fi
     fi
   fi
   v=$(curl -4 -fsS --max-time 6 "http://ip-api.com/json/?fields=isp" 2>/dev/null \
       | sed -n 's/.*"isp":"\([^"]*\)".*/\1/p' | head -1)
+  if [ -z "$v" ]; then
+    v=$(curl -4 -fsS --max-time 6 "https://ipinfo.io/org" 2>/dev/null | head -1)
+  fi
   if [[ "$v" =~ ^AS[0-9]+[[:space:]]+ ]]; then v="${v#${BASH_REMATCH[0]}}"; fi
   [ -z "$v" ] && v="-"
-  printf '%s' "$v" > "$c" 2>/dev/null || true
+  [ "$v" != "-" ] && printf '%s' "$v" > "$c" 2>/dev/null || rm -f "$c" 2>/dev/null || true
   printf '%s' "$v"
 }
 ntf_head() { printf '<pre>DOMAIN : %s\nISP    : %s</pre>' "$(ntf_domain)" "$(ntf_isp)"; }
@@ -2030,10 +2048,18 @@ ntf_send() {  # $1 = html
 # stdin = baris "user|expiry" (satu per akun). Dedup: hanya akun yang belum
 # pernah dinotifkan untuk expiry yang sama (state notify_exp_<label>_<user>).
 ntf_expired() {
-  local title="$1" user exp key st_file body="" n=0
+  local title="$1" user exp key st_file body="" n=0 seen="|"
   { [ "${NTF_FORCE:-0}" = 1 ] || ntf_enabled expired; } || { cat >/dev/null; return 0; }
   while IFS='|' read -r user exp; do
+    user=${user%%$'\r'}; exp=${exp%%$'\r'}
     [ -n "$user" ] || continue
+    # Hanya baris user|YYYY-MM-DD yang valid; entri rusak seperti "| 0" diabaikan.
+    case "$exp" in
+      [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+      *) continue ;;
+    esac
+    case "$seen" in *"|$user|"*) continue ;; esac
+    seen+="$user|"
     key=$(printf '%s' "$title" | tr -c 'A-Za-z0-9' '_')
     st_file="$NTF_STATE/notify_exp_${key}_${user}"
     [ -f "$st_file" ] && [ "$(cat "$st_file" 2>/dev/null)" = "$exp" ] && continue
@@ -12271,7 +12297,14 @@ _ensure_db() { mkdir -p "$(dirname "$DB")" 2>/dev/null || true; [ -f "$DB" ] || 
 EXP_DB="$ETC/db/ssh_expired.txt"
 
 _today_epoch() { date +%s 2>/dev/null; }  # now, not midnight — expiry uses 23:59:59
-_expiry_epoch() { date -d "$1 23:59:59" +%s 2>/dev/null || date -d "$1" +%s 2>/dev/null || date -j -f "%Y-%m-%d" "$1" +%s 2>/dev/null || echo 0; }
+_expiry_epoch() {
+  local d="$1"
+  case "$d" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+    *) echo 0; return 0 ;;
+  esac
+  date -d "$d 23:59:59" +%s 2>/dev/null || date -d "$d" +%s 2>/dev/null || date -j -f "%Y-%m-%d" "$d" +%s 2>/dev/null || echo 0
+}
 
 main() {
   _ensure_db
@@ -12312,7 +12345,7 @@ main() {
       [ -z "$user" ] && continue
       local exp_s
       exp_s=$(_expiry_epoch "$exp")
-      if [ "$exp_s" -lt "$today" ] 2>/dev/null; then
+      if [ "$exp_s" -ne 0 ] && [ "$exp_s" -lt "$today" ] 2>/dev/null; then
         # archive expired for Recovery (600, flock)
         echo "$user|$pass|$exp|$limit|$status" >> "$exp_tmp" 2>/dev/null || true
         continue
@@ -12336,7 +12369,7 @@ main() {
     while IFS='|' read -r user pass exp limit status; do
       [ -z "$user" ] && continue
       local exp_s; exp_s=$(_expiry_epoch "$exp")
-      [ "$exp_s" -le "$today" ] && { echo "$user|$pass|$exp|$limit|$status" >> "$exp_tmp" 2>/dev/null || true; continue; }
+      [ "$exp_s" -ne 0 ] && [ "$exp_s" -le "$today" ] && { echo "$user|$pass|$exp|$limit|$status" >> "$exp_tmp" 2>/dev/null || true; continue; }
       echo "$user|$pass|$exp|$limit|$status"
     done < "$DB" > "$filtered" 2>/dev/null && cat "$filtered" > "$DB" 2>/dev/null
     chmod 600 "$DB" 2>/dev/null || true
@@ -12533,7 +12566,13 @@ for f in "$ETC/lib/colors.sh" "$ETC/lib/helpers.sh" "$ETC/lib/xray_helpers.sh" "
 
 _expiry_epoch() {
   local d="$1"
-  date -d "$d 23:59:59" +%s || date -d "$d" +%s 2>/dev/null || date -j -f "%Y-%m-%d" "$d" +%s 2>/dev/null || echo 0
+  # Hanya terima tanggal valid YYYY-MM-DD. Nilai seperti "0"/kosong bukan
+  # tanggal kedaluwarsa dan tidak boleh dihapus/dinotifkan.
+  case "$d" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+    *) echo 0; return 0 ;;
+  esac
+  date -d "$d 23:59:59" +%s 2>/dev/null || date -d "$d" +%s 2>/dev/null || date -j -f "%Y-%m-%d" "$d" +%s 2>/dev/null || echo 0
 }
 
 _today_epoch() { date +%s 2>/dev/null; }
@@ -12576,6 +12615,7 @@ run_once() {
     done < "$db" 2>/dev/null
     # notifikasi expired untuk protokol ini (sekali per akun per expiry)
     if [ -s "$ntf_list" ] && [ -r "$ETC/lib/notify.sh" ]; then
+      sort -u "$ntf_list" -o "$ntf_list" 2>/dev/null || true
       . "$ETC/lib/notify.sh"
       case "$proto" in
         vmess)  ntf_expired "VMess Account Expired"  < "$ntf_list" ;;
@@ -15983,12 +16023,13 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+ExecStartPre=/bin/sh -c 'if command -v iptables >/dev/null 2>&1; then iptables -t nat -C PREROUTING -p udp --dport 53 -j REDIRECT --to-port 5300 2>/dev/null || iptables -t nat -A PREROUTING -p udp --dport 53 -j REDIRECT --to-port 5300; iptables -t nat -C OUTPUT -o lo -p udp --dport 53 -j REDIRECT --to-port 5300 2>/dev/null || iptables -t nat -A OUTPUT -o lo -p udp --dport 53 -j REDIRECT --to-port 5300; fi; exit 0'
 ExecStart=$(_slowdns_bin) $args
 Restart=always
 RestartSec=5
 LimitNOFILE=65535
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
 
 [Install]
 WantedBy=multi-user.target
@@ -19377,7 +19418,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.29"
+_mt_version="v26.12.31"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
