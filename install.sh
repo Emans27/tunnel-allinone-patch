@@ -3796,20 +3796,6 @@ _live_cpu_pct() {
   echo $(( 100 * (dt - di) / dt ))
 }
 
-# Refresh 1 detik: simpan posisi kursor, naik ke baris CPU, gambar ulang,
-# kembalikan kursor ke prompt. Tanpa clear layar. Kill = stop.
-# $1 = offset baris CPU dihitung dari baris prompt.
-_live_loop() {
-  local off="$1" snap ct ci pct cpurow ramrow
-  snap=$(_live_cpu_snap); ct=${snap%% *}; ci=${snap##* }
-  while :; do
-    sleep 1
-    pct=$(_live_cpu_pct "$ct" "$ci"); snap=$(_live_cpu_snap); ci=${snap##* }; ct=${snap%% *}
-    cpurow=$(_live_cpu_row "$pct"); ramrow=$(_live_ram_row)
-    printf '\0337\033[%dA\r%s\n%s\0338' "$off" "$cpurow" "$ramrow"
-  done
-}
-
 # Hentikan live bar (dipakai saat Ctrl+C / keluar) supaya tidak ada proses yatim.
 _menu_live_stop() {
   if [ -n "${_live_pid:-}" ]; then
@@ -3817,6 +3803,41 @@ _menu_live_stop() {
     wait "$_live_pid" 2>/dev/null
     _live_pid=""
   fi
+}
+
+# Update live sinkron (dipanggil dari loop input saat user belum mengetik).
+# Tidak ada proses background; saat user mengetik, update berhenti dulu supaya
+# tidak pernah menimpa/menggeser baris lain.
+_live_tick(){
+  [ "${_LIVE_FIT:-0}" = "1" ] || return 0
+  local snap ct ci pct cpurow ramrow
+  snap=$(_live_cpu_snap); ct=${snap%% *}; ci=${snap##* }
+  pct=$(_live_cpu_pct "${_LIVE_CT:-$ct}" "${_LIVE_CI:-$ci}")
+  _LIVE_CT="$ct"; _LIVE_CI="$ci"
+  cpurow=$(_live_cpu_row "$pct"); ramrow=$(_live_ram_row)
+  printf '\0337\033[%d;1H%s\0338' "$_LIVE_CPU_LINE" "$cpurow"
+  printf '\0337\033[%d;1H%s\0338' "$(( _LIVE_CPU_LINE + 1 ))" "$ramrow"
+}
+
+# Baca pilihan menu per karakter; idle 1 detik -> update CPU/RAM.
+# Saat ada karakter diketik (buffer tidak kosong), live tick tidak dijalankan.
+_menu_read_choice(){
+  local buf="" ch rc
+  while :; do
+    IFS= read -rsn1 -t 1 ch; rc=$?
+    if [ "$rc" -eq 0 ]; then
+      case "$ch" in
+        '') printf '\n'; CHOICE="$buf"; return 0 ;;
+        $'\n'|$'\r') printf '\n'; CHOICE="$buf"; return 0 ;;
+        $'\177'|$'\b') if [ -n "$buf" ]; then buf="${buf%?}"; printf '\b \b'; fi ;;
+        *) buf+="$ch"; printf '%s' "$ch" ;;
+      esac
+    elif [ "$rc" -gt 128 ]; then
+      [ -z "$buf" ] && _live_tick
+    else
+      printf '\n'; CHOICE="$buf"; return 1
+    fi
+  done
 }
 
 show_header() {
@@ -4049,15 +4070,19 @@ while true; do
   _plain=$(printf '%s\n' "$_frame" | sed 's/\x1b\[[0-9;]*m//g')
   _ln_cpu=$(printf '%s\n' "$_plain" | grep -a -n '^│ CPU ' | head -1 | cut -d: -f1)
   _ln_tot=$(printf '%s\n' "$_frame" | wc -l)
-  _off_cpu=$(( _ln_tot - ${_ln_cpu:-1} )); [ "$_off_cpu" -lt 0 ] && _off_cpu=0
   _live_pid=""
-  # layar terlalu pendek -> baris CPU/RAM di scrollback, jangan digambar (rusak)
+  # Update live hanya bila seluruh frame muat di layar (baris absolut aman).
+  # Update dijalankan sinkron dari loop input; tidak ada background writer.
+  _LIVE_FIT=0
   _rows=$(tput lines 2>/dev/null || echo 24)
-  if [ "$_off_cpu" -le $(( _rows - 1 )) ]; then
-    _live_loop "$_off_cpu" &
-    _live_pid=$!
+  if [ -n "$_ln_cpu" ] && [ "$_ln_tot" -le "$_rows" ]; then
+    _LIVE_FIT=1
+    _LIVE_CPU_LINE="$_ln_cpu"
+    _snap=$(_live_cpu_snap); _LIVE_CT=${_snap%% *}; _LIVE_CI=${_snap##* }
   fi
-  read -r choice || { _menu_live_stop; break; }
+  CHOICE=""
+  _menu_read_choice || { _menu_live_stop; break; }
+  choice="$CHOICE"
   # stop bar sebelum submenu (dan sebelum pesan menu berikutnya)
   _menu_live_stop
   dispatch "$choice"
@@ -14347,6 +14372,19 @@ for s in xray nginx dropbear mytunnel-sshws mytunnel-bot mytunnel-slowdns; do
     if [ ! -f "$state2" ] || [ $(( _now - $(cat "$state2" 2>/dev/null || echo 0) )) -gt 3600 ] 2>/dev/null; then
       # check real service only if not sim
       if [ -z "$BASE" ]; then
+        # Jangan alert saat shutdown/reboot atau awal boot (service belum siap).
+        case "$(systemctl is-system-running 2>/dev/null || true)" in
+          stopping|rebooting|starting) continue ;;
+        esac
+        _up=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 999)
+        [ "${_up:-999}" -lt 180 ] && continue
+        # Verifikasi ulang setelah jeda singkat: hindari false positive saat restart.
+        sleep 2
+        st2=$(fh_svc_status "$s" 2>/dev/null || echo OFF)
+        [ "$st2" = "OFF" ] || continue
+        case "$(systemctl is-system-running 2>/dev/null || true)" in
+          stopping|rebooting|starting) continue ;;
+        esac
         ah_notify_admin "🔴 Service $s OFF — cek systemctl status $s" 2>/dev/null || true
         echo "$_now" > "$state2" 2>/dev/null || true
       fi
@@ -19460,8 +19498,13 @@ _remote_version() {
   command -v curl >/dev/null 2>&1 || { head -1 "$cache" 2>/dev/null | tr -d ' \r\n'; return 0; }
   repo=$(head -1 "$ETC_BASE/config/repo.txt" 2>/dev/null | tr -d ' \r\n')
   [ -z "$repo" ] && repo="https://raw.githubusercontent.com/Emans27/tunnel-allinone-patch/main"
-  rv=$(curl -fsSL --connect-timeout 2 --max-time 2 -H 'Cache-Control: no-cache' \
-       "$repo/VERSION?t=$(date +%s)" 2>/dev/null | head -1 | tr -d ' \r\n')
+  if command -v mt_gh_curl >/dev/null 2>&1; then
+    rv=$(mt_gh_curl -fsSL --connect-timeout 2 --max-time 2 -H 'Cache-Control: no-cache' \
+         "$repo/VERSION?t=$(date +%s)" 2>/dev/null | head -1 | tr -d ' \r\n')
+  else
+    rv=$(curl -fsSL --connect-timeout 2 --max-time 2 -H 'Cache-Control: no-cache' \
+         "$repo/VERSION?t=$(date +%s)" 2>/dev/null | head -1 | tr -d ' \r\n')
+  fi
   if [ -n "$rv" ]; then
     mkdir -p "$ETC_BASE/config" 2>/dev/null || true
     printf '%s\n' "$rv" > "$cache" 2>/dev/null || true
@@ -19680,7 +19723,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.33"
+_mt_version="v26.12.31"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
