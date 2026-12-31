@@ -1,3 +1,12 @@
+## v26.12.32 — (repo public) SlowDNS mux: VLESS WS No TLS via Public Key sama
+
+- `advanced/slowdns.sh`: mux `slowdns_mux.py` + `mytunnel-slowdns-mux.service`
+  (127.0.0.1:10017); upstream SlowDNS -> mux. SSH -> Dropbear :90, HTTP/WS
+  No TLS -> nginx lokal :8080 (path `/vless` -> Xray vless-ws :10002, dll),
+  TLS -> nginx :8443. VLESS WS No TLS bisa lewat SlowDNS memakai Public Key
+  yang sama; VLESS WS No TLS normal tetap seperti semula.
+- Versi dinaikkan ke `v26.12.32`.
+
 ## v26.12.31 — (repo public) fix CITY/ISP, notifikasi expired, SlowDNS reboot
 
 - `lib/sysinfo.sh` / `lib/notify.sh`: CITY/ISP tidak lagi meng-cache `-` saat

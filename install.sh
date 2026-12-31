@@ -15634,6 +15634,8 @@ for f in "$BASE/lib/colors.sh" "$BASE/lib/helpers.sh" "$BASE/lib/advanced_helper
 CONF="$BASE/config/slowdns.conf"
 KEYDIR="$BASE/slowdns"
 SERVICE="mytunnel-slowdns"
+MUX_SERVICE="mytunnel-slowdns-mux"
+MUX_PORT="10017"
 
 # Binary multi-record (vaydns fork). Fallback URL bila release tak terjangkau.
 SLOWDNS_REL="https://github.com/Emans27/tunnel-allinone-patch/releases/download/dnstt-multi"
@@ -15725,11 +15727,11 @@ _slowdns_args(){
   # Binary multi-record (gaya VPS referensi): domain & upstream POSISIONAL,
   # record-type auto (menangani TXT/NULL/etc dari HTTP Custom).
   if _slowdns_is_multi; then
-    echo "-udp :5300 -privkey-file $KEYDIR/server.key -mtu ${MTU:-1232} -record-type auto ${NS_DOMAIN:-} 127.0.0.1:${SSH_PORT:-22}"
+    echo "-udp :5300 -privkey-file $KEYDIR/server.key -mtu ${MTU:-1232} -record-type auto ${NS_DOMAIN:-} 127.0.0.1:${MUX_PORT:-10017}"
     return 0
   fi
   local rt; rt=$(printf '%s' "${RTYPE:-TXT}" | tr '[:upper:]' '[:lower:]')
-  local args="-udp :5300 -privkey-file $KEYDIR/server.key -domain ${NS_DOMAIN:-} -upstream 127.0.0.1:${SSH_PORT:-22} -record-type $rt"
+  local args="-udp :5300 -privkey-file $KEYDIR/server.key -domain ${NS_DOMAIN:-} -upstream 127.0.0.1:${MUX_PORT:-10017} -record-type $rt"
   [ -n "${FALLBACK:-}" ] && args="$args -fallback $FALLBACK"
   # -dnstt-compat hanya untuk TXT (binary memaksa record-type txt saat compat);
   # tipe NULL/CNAME/NS/MX/SRV butuh mode native vaydns.
@@ -15745,7 +15747,7 @@ slowdns_status(){
   echo -e "${CYAN}=== SLOWDNS STATUS ===${RESET}"
   echo -e "NS domain : ${NS_DOMAIN:-(-)}"
   echo -e "Tipe record: ${RTYPE:-TXT}  (didukung: ${RECORD_TYPES})"
-  echo -e "SSH target: 127.0.0.1:${SSH_PORT:-22}"
+  echo -e "SSH target: 127.0.0.1:${MUX_PORT:-10017}"
   [ -n "${FALLBACK:-}" ] && echo -e "Fallback  : ${FALLBACK}"
   local bin; bin=$(_slowdns_bin)
   if [ -f "$KEYDIR/server.key" ]; then
@@ -15766,6 +15768,13 @@ slowdns_status(){
     systemctl is-active --quiet "$SERVICE" 2>/dev/null && st="ON" || st="OFF"
   fi
   echo -e "Service   : $st"
+  local mst
+  if [ -n "$MYTUNNEL_PREFIX" ]; then
+    [ -f "$BASE/etc/systemd/system/${MUX_SERVICE}.service" ] && mst="ON (sim)" || mst="OFF"
+  else
+    systemctl is-active --quiet "$MUX_SERVICE" 2>/dev/null && mst="ON" || mst="OFF"
+  fi
+  echo -e "Mux       : $mst (SSH + VLESS WS No TLS via Public Key)"
   echo -e "Port 53   : $(ss -tulnp 2>/dev/null | grep -qE ':53 ' && echo LISTEN || echo '-')"
   if [ -f /etc/systemd/resolved.conf ]; then
     echo -e "resolved stub: $(grep -E 'DNSStubListener' /etc/systemd/resolved.conf 2>/dev/null | head -1 || echo '-')"
@@ -15856,6 +15865,7 @@ _slowdns_download(){
 slowdns_install(){
   echo -e "${CYAN}=== Install SlowDNS (multi-record) ===${RESET}"
   echo -e "${DIM}Binary: SlowDNS multi-record (auto TXT/NULL/...), unduh dari release repo patch + SHA256${RESET}"
+  echo -e "${DIM}Mode: SSH + VLESS WS No TLS (path /vless) memakai Public Key yang sama${RESET}"
   local ns ssh_port rtype fb
   echo -ne "NS domain (contoh ns.example.com): "
   read -r ns
@@ -16010,6 +16020,203 @@ _slowdns_remove_redirect(){
   _slowdns_log "slowdns: remove redirect"
 }
 
+_slowdns_mux_bin(){
+  if [ -n "$MYTUNNEL_PREFIX" ]; then echo "$MYTUNNEL_PREFIX/usr/local/bin/slowdns_mux.py"; else echo "/usr/local/bin/slowdns_mux.py"; fi
+}
+
+_slowdns_mux_install(){
+  local mb unit
+  mb=$(_slowdns_mux_bin)
+  if [ -n "$MYTUNNEL_PREFIX" ]; then unit="$MYTUNNEL_PREFIX/etc/systemd/system/${MUX_SERVICE}.service"; else unit="/etc/systemd/system/${MUX_SERVICE}.service"; fi
+  mkdir -p "$(dirname "$mb")" "$(dirname "$unit")" 2>/dev/null || true
+  cat > "$mb" <<'PYEOF'
+#!/usr/bin/env python3
+"""mytunnel SlowDNS Multiplexer (SSH + VLESS WS No TLS).
+
+SlowDNS server meneruskan stream TCP hasil dekripsi DNS tunnel ke mux ini.
+Mux memutuskan backend dari byte awal stream:
+
+  "SSH-"      -> Dropbear (SSH_PORT dari slowdns.conf, default 90)
+  HTTP/1.x    -> nginx lokal :8080 (location /vless -> Xray vless-ws 10002,
+                  /vmess, /trojan, /ssh-ws, /upvless, dll; WS No TLS asli tetap)
+  0x16 0x03   -> nginx TLS :8443 (SSH SSL / Xray TLS, bila dipakai)
+  diam / lain -> Dropbear (klien SSH menunggu banner server)
+"""
+import asyncio
+import logging
+import re
+
+LISTEN_HOST = "127.0.0.1"
+LISTEN_PORT = 10017
+DROPBEAR_HOST = "127.0.0.1"
+DROPBEAR_PORT = 90
+HTTP_BACKEND = ("127.0.0.1", 8080)
+TLS_BACKEND = ("127.0.0.1", 8443)
+SSH_SILENCE_TIMEOUT = 0.5
+HTTP_READ_TIMEOUT = 5.0
+HTTP_METHODS = (b"GET ", b"POST ", b"PUT ", b"HEAD ", b"OPTIONS ",
+                b"CONNECT ", b"PATCH ", b"DELETE ", b"TRACE ")
+
+log = logging.getLogger("mytunnel-slowdns-mux")
+
+
+def _ssh_port():
+    try:
+        with open("/etc/mytunnel/config/slowdns.conf", "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                m = re.match(r'\s*SSH_PORT\s*=\s*"?(\d+)"?', line)
+                if m:
+                    p = int(m.group(1))
+                    if 1 <= p <= 65535:
+                        return p
+    except OSError:
+        pass
+    return DROPBEAR_PORT
+
+
+def _looks_like_tls(b):
+    if len(b) < 5 or b[:1] != b"\x16" or b[1:2] not in (b"\x03", b"\x02", b"\x00"):
+        return False
+    rec_len = (b[3] << 8) | b[4]
+    return 5 <= rec_len <= 16384 and rec_len <= max(len(b), 5) + 8
+
+
+def _route(data):
+    if data.startswith(b"SSH-"):
+        return "ssh"
+    if any(data.startswith(m) for m in HTTP_METHODS):
+        return "http"
+    if _looks_like_tls(data):
+        return "tls"
+    return "ssh"
+
+
+async def _pipe(reader, writer):
+    try:
+        while True:
+            chunk = await reader.read(65536)
+            if not chunk:
+                break
+            writer.write(chunk)
+            await writer.drain()
+    except (ConnectionError, asyncio.TimeoutError, OSError):
+        pass
+    finally:
+        try:
+            writer.close()
+        except Exception:
+            pass
+
+
+async def handle(client_reader, client_writer):
+    peer = client_writer.get_extra_info("peername")
+    peer_ip = peer[0] if peer else "?"
+    buf = bytearray()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + SSH_SILENCE_TIMEOUT
+    http_prefixes = tuple(m[:2] for m in HTTP_METHODS)
+    while True:
+        remain = deadline - loop.time()
+        if remain <= 0:
+            break
+        try:
+            chunk = await asyncio.wait_for(client_reader.read(4096), remain)
+        except asyncio.TimeoutError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        data = bytes(buf)
+        if data.startswith(b"SSH-"):
+            break
+        if data[:2] in http_prefixes or data.startswith(HTTP_METHODS):
+            if b"\r\n\r\n" in data or len(data) >= 8192:
+                break
+            deadline = loop.time() + HTTP_READ_TIMEOUT
+            continue
+        if len(data) >= 16:
+            break
+
+    label = _route(bytes(buf)) if buf else "ssh"
+    if label == "http":
+        host, port = HTTP_BACKEND
+    elif label == "tls":
+        host, port = TLS_BACKEND
+    else:
+        host, port = DROPBEAR_HOST, _ssh_port()
+        label = "ssh"
+    log.info("mux %s route=%s bytes=%d", peer_ip, label, len(buf))
+    try:
+        tr, tw = await asyncio.open_connection(host, port)
+    except OSError as e:
+        log.error("mux %s backend %s:%s gagal: %s", peer_ip, host, port, e)
+        try:
+            client_writer.close()
+        except Exception:
+            pass
+        return
+    try:
+        if buf:
+            tw.write(bytes(buf))
+            await tw.drain()
+        await asyncio.gather(_pipe(client_reader, tw), _pipe(tr, client_writer),
+                             return_exceptions=True)
+    finally:
+        for w in (client_writer, tw):
+            try:
+                w.close()
+            except Exception:
+                pass
+
+
+async def main():
+    logging.basicConfig(level=logging.INFO,
+                        format="%(asctime)s slowdns-mux %(levelname)s %(message)s")
+    server = await asyncio.start_server(handle, LISTEN_HOST, LISTEN_PORT)
+    log.info("SlowDNS mux listening on %s:%s", LISTEN_HOST, LISTEN_PORT)
+    async with server:
+        await server.serve_forever()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+PYEOF
+  chmod 755 "$mb" 2>/dev/null || true
+  cat > "$unit" <<UNITEOF
+[Unit]
+Description=mytunnel SlowDNS Multiplexer (SSH + VLESS WS No TLS)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 $mb
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+  chmod 644 "$unit" 2>/dev/null || true
+  if [ -n "$MYTUNNEL_PREFIX" ]; then
+    touch "$BASE/var/log/${MUX_SERVICE}.sim" 2>/dev/null || true
+    _slowdns_log "slowdns: mux unit ditulis (sim)"
+    echo -e "${GREEN}[TEST MODE] mux unit $unit dibuat${RESET}"
+    return 0
+  fi
+  systemctl daemon-reload 2>/dev/null || true
+  systemctl enable "$MUX_SERVICE" >/dev/null 2>&1 || true
+  systemctl restart "$MUX_SERVICE" 2>/dev/null || true
+  sleep 1
+  if systemctl is-active --quiet "$MUX_SERVICE" 2>/dev/null; then
+    echo -e "${GREEN}Mux SlowDNS aktif (SSH + VLESS WS No TLS)${RESET}"
+    _slowdns_log "slowdns: mux active"
+    return 0
+  fi
+  echo -e "${RED}Mux SlowDNS gagal start${RESET}"
+  journalctl -u "$MUX_SERVICE" -n 10 --no-pager 2>/dev/null | tail -10 || true
+  return 1
+}
+
 _slowdns_write_unit(){
   local args svc
   args=$(_slowdns_args)
@@ -16017,9 +16224,9 @@ _slowdns_write_unit(){
   mkdir -p "$(dirname "$svc")" 2>/dev/null || true
   cat > "$svc" <<SVCEOF
 [Unit]
-Description=mytunnel SlowDNS (multi-record DNS tunnel)
-After=network.target
-Wants=network-online.target
+Description=mytunnel SlowDNS (multi-record: SSH + VLESS WS No TLS)
+After=network.target ${MUX_SERVICE}.service
+Wants=network-online.target ${MUX_SERVICE}.service
 
 [Service]
 Type=simple
@@ -16040,6 +16247,7 @@ SVCEOF
 
 slowdns_enable(){
   [ -f "$CONF" ] || { echo -e "${RED}Config belum ada, install dulu${RESET}"; return 1; }
+  _slowdns_mux_install || { echo -e "${RED}Gagal memasang mux SlowDNS${RESET}"; return 1; }
   local svc
   svc=$(_slowdns_write_unit)
   if [ -n "$MYTUNNEL_PREFIX" ]; then
@@ -16068,12 +16276,13 @@ slowdns_enable(){
 
 slowdns_disable(){
   if [ -n "$MYTUNNEL_PREFIX" ]; then
-    rm -f "$BASE/var/log/${SERVICE}.sim" 2>/dev/null || true
+    rm -f "$BASE/var/log/${SERVICE}.sim" "$BASE/var/log/${MUX_SERVICE}.sim" 2>/dev/null || true
     _slowdns_remove_redirect >/dev/null 2>&1
     echo -e "${YELLOW}[TEST MODE] service dimatikan (sim)${RESET}"
     return 0
   fi
   systemctl disable --now "$SERVICE" >/dev/null 2>&1 || systemctl stop "$SERVICE" >/dev/null 2>&1 || true
+  systemctl disable --now "$MUX_SERVICE" >/dev/null 2>&1 || true
   _slowdns_remove_redirect
   echo -e "${YELLOW}Service $SERVICE dimatikan${RESET}"
   _slowdns_log "slowdns: disable"
@@ -16099,6 +16308,7 @@ slowdns_change_ns(){
   _slowdns_log "slowdns: NS diganti ${NS_DOMAIN:-} -> $ns (backup $bak)"
   echo -e "${GREEN}NS diganti ke: $ns${RESET}  (backup: $bak)"
   # restart agar unit baru memakai domain baru
+  _slowdns_mux_install >/dev/null 2>&1 || true
   if [ -n "$MYTUNNEL_PREFIX" ]; then
     _slowdns_write_unit >/dev/null 2>&1 || true
     echo -e "${YELLOW}[TEST MODE] unit ditulis ulang${RESET}"
@@ -16139,6 +16349,7 @@ slowdns_change_rtype(){
   sed -i "s|^RTYPE=.*|RTYPE=\"$rtype\"|" "$CONF" 2>/dev/null || true
   _slowdns_log "slowdns: tipe record -> $rtype (backup $bak)"
   echo -e "${GREEN}Tipe record: $rtype${RESET}"
+  _slowdns_mux_install >/dev/null 2>&1 || true
   if [ -n "$MYTUNNEL_PREFIX" ]; then
     _slowdns_write_unit >/dev/null 2>&1 || true
     echo -e "${YELLOW}[TEST MODE] unit ditulis ulang${RESET}"
@@ -16176,9 +16387,9 @@ slowdns_uninstall(){
     sed -i '/DNSStubListener=no/d' /etc/systemd/resolved.conf 2>/dev/null || true
     systemctl restart systemd-resolved 2>/dev/null || true
   fi
-  local bin svc; bin=$(_slowdns_bin)
-  if [ -n "$MYTUNNEL_PREFIX" ]; then svc="$BASE/etc/systemd/system/${SERVICE}.service"; else svc="/etc/systemd/system/${SERVICE}.service"; fi
-  rm -f "$bin" "$svc" "$CONF" 2>/dev/null || true
+  local bin svc mbin msvc; bin=$(_slowdns_bin); mbin=$(_slowdns_mux_bin)
+  if [ -n "$MYTUNNEL_PREFIX" ]; then svc="$BASE/etc/systemd/system/${SERVICE}.service"; msvc="$MYTUNNEL_PREFIX/etc/systemd/system/${MUX_SERVICE}.service"; else svc="/etc/systemd/system/${SERVICE}.service"; msvc="/etc/systemd/system/${MUX_SERVICE}.service"; fi
+  rm -f "$bin" "$svc" "$mbin" "$msvc" "$CONF" 2>/dev/null || true
   rm -rf "$KEYDIR" 2>/dev/null || true
   [ -z "$MYTUNNEL_PREFIX" ] && systemctl daemon-reload 2>/dev/null || true
   if command -v ufw >/dev/null 2>&1; then
@@ -16193,7 +16404,7 @@ slowdns_uninstall(){
 while true; do
   clear 2>/dev/null || true
   echo -e "${BLUE}┌──────────────────────────────────────────────────────────┐${RESET}"
-  center_in_box "SLOWDNS (DNS tunneling -> SSH)"
+  center_in_box "SLOWDNS (SSH + VLESS WS No TLS)"
   echo -e "${BLUE}├──────────────────────────────────────────────────────────┤${RESET}"
   if [ -f "$CONF" ]; then
     _slowdns_read_conf
@@ -19418,7 +19629,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.31"
+_mt_version="v26.12.32"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
