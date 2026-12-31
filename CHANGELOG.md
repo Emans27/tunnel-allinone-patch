@@ -1,3 +1,11 @@
+## v26.12.33 — (repo public) login-report: kolom `|` pakai body_bytes_sent log nginx
+
+- `login-report/lib/collector.sh`: `lr_xray_block` menampilkan
+  `<nama> <pakai> <n>IP | <body_bytes_sent>` dari log nginx
+  (`GET /<proto> ... 101 <bytes>`), bukan port inbound 10002.
+- `lr_db_norm_user` dioptimalkan tanpa fork sed (laporan lebih cepat).
+- Versi dinaikkan ke `v26.12.33`.
+
 ## v26.12.32 — (repo public) SlowDNS mux: VLESS WS No TLS via Public Key sama
 
 - `advanced/slowdns.sh`: mux `slowdns_mux.py` + `mytunnel-slowdns-mux.service`

@@ -13104,9 +13104,19 @@ lr_fmt_gb_int(){
 # db memakai nama bebas ("sunek"); email Xray = "<nama>-<proto>@tunnel" → normalkan suffix
 lr_db_file(){ printf '/etc/mytunnel/db/%s.txt' "$(printf '%s' "${1,,}")"; }
 lr_db_norm_user(){
-  # buang "-vless/-trojan/-vmess" dan "@domain" supaya cocok dengan key db
+  # buang "@domain" dan suffix "-vless/-trojan/-vmess" (pure bash, tanpa fork)
   local u="${1%%@*}"
-  printf '%s' "$u" | sed -E 's/-?(vmess|vless|trojan)$//'
+  if [ "${u%-vmess}" != "$u" ]; then u="${u%-vmess}"
+  elif [ "${u%-vless}" != "$u" ]; then u="${u%-vless}"
+  elif [ "${u%-trojan}" != "$u" ]; then u="${u%-trojan}"
+  else
+    case "$u" in
+      *vmess) u="${u%vmess}";;
+      *vless) u="${u%vless}";;
+      *trojan) u="${u%trojan}";;
+    esac
+  fi
+  printf '%s' "$u"
 }
 lr_db_used_bytes(){
   local f v u; f=$(lr_db_file "$1"); [ -r "$f" ] || { echo 0; return; }
@@ -13168,11 +13178,45 @@ lr_expired_block(){
     "$proto" "${body%$'\n'}" "$total"
 }
 
+# ── Xray: byte terakhir dari log nginx (body_bytes_sent) ────
+# Untuk tiap user (email) di log Xray window, cari baris nginx terakhir
+# "GET /<path>" 101 <body_bytes_sent> dari IP klien yang sama.
+# Output: "<email>|<bytes>" (hanya yang ketemu)
+lr_nginx_ws_bytes_map(){
+  local proto="$1" logrows="$2" logf="${LR_NGINX_LOG:-/var/log/nginx/access.log}"
+  [ -r "$logf" ] || return 0
+  local reqpat
+  case "$proto" in
+    VLESS)  reqpat='^/(up)?vless' ;;
+    VMESS)  reqpat='^/(up)?vmess' ;;
+    TROJAN) reqpat='^/(up)?trojan' ;;
+    *) return 0 ;;
+  esac
+  {
+    printf '%s\n' "$logrows" | awk -v proto="$proto" 'NF>=4 && $2==proto {print $1" "$3}'
+    tail -c 8388608 "$logf" 2>/dev/null
+  } | awk -v reqpat="$reqpat" '
+    NF==2 { ipmap[$1]=$2; if ($1=="127.0.0.1") local_ems[$2]=1; next }
+    $6=="\"GET" && $7 ~ reqpat && $9=="101" {
+      ip=$3
+      if (ip=="127.0.0.1") { lastlocal=$10; next }
+      if (ip=="" || ip=="-") next
+      em=ipmap[ip]
+      if (em=="") next
+      last[em]=$10
+    }
+    END {
+      if (lastlocal != "") for (em in local_ems) last[em]=lastlocal
+      for (em in last) print em"|"last[em]
+    }
+  '
+}
+
 # ── Xray: blok per protokol ─────────────────────────────────
 # keluarkan <pre> blok untuk satu protokol (VMESS|VLESS|TROJAN)
 lr_xray_block(){
   local proto="$1"
-  local total=0 body email tag idx active_ips line sorted out_html="" used_b port
+  local total=0 body email tag idx active_ips line sorted out_html="" used_b logbytes
   local logrows
   logrows=$(lr_xray_log_rows "$XRAY_LOG_MINUTES")
 
@@ -13184,7 +13228,7 @@ lr_xray_block(){
 
   # gabung email dari log — HANYA user yang aktif dalam window (sesuai spesifikasi:
   # "hanya tampilkan user yang aktif saat ini") DAN terdaftar di db mytunnel
-  local -A all=() tagof=() fullof=()
+  local -A all=() tagof=() fullof=() lastbytes=()
   local e pfx udb
   pfx="/etc/mytunnel/db/${proto,,}.txt"
   udb=$(awk -F'|' '!/^#/ && NF>=7 && $7 ~ /active/ {print $1}' "$pfx" 2>/dev/null | sort -u)
@@ -13204,6 +13248,13 @@ lr_xray_block(){
   # dulu dihitung dari uniqip[] hasil logrows; sekarang per user lewat API/log
   # supaya IPv6 /64 + v4-mapped + Cloudflare ikut ternormalisasi.
 
+  # mapping email -> body_bytes_sent nginx terakhir (log nginx, bukan port)
+  local _em _lb _bmap
+  _bmap=$(lr_nginx_ws_bytes_map "$proto" "$logrows" 2>/dev/null || true)
+  while IFS='|' read -r _em _lb; do
+    [ -n "$_em" ] && lastbytes["$_em"]="${_lb:-0}"
+  done <<< "$_bmap"
+
   # urut abjad
   sorted=$(printf '%s\n' "${!all[@]}" | sort -f)
   # TIDAK ada user aktif pada protokol ini -> blok kosong, protokol tak dikirim
@@ -13221,9 +13272,9 @@ lr_xray_block(){
     # IP online: Stats API (statsonlineiplist) dulu, fallback ekor access.log
     ips=$(lr_online_cnt "${fullof[$e]:-$e}")
     [ "${ips:-0}" -eq 0 ] && ips=1
-    # satu baris: "<nama> <pakai> <n>IP | <port inbound>"
-    port=$(lr_inbound_port "${tag:-}"); [ -n "$port" ] && [ "$port" != "null" ] || port=443
-    body+="$(lr_esc "$disp") ${usage} ${ips}IP | ${port}"$'\n'
+    # satu baris: "<nama> <pakai> <n>IP | <body_bytes_sent nginx terakhir>"
+    local logbytes="${lastbytes[${fullof[$e]:-$e}]:-0}"
+    body+="$(lr_esc "$disp") ${usage} ${ips}IP | ${logbytes}"$'\n'
     total=$((total+1))
   done <<< "$sorted"
   printf '<blockquote><b>Users Login %s</b></blockquote>\n%s\n\n<b>Total : %d</b>' \
@@ -19629,7 +19680,7 @@ chmod 644 "$ETC/config/dropbear_versions.txt"
 # installer, lalu nama script (mis. install-1.13.11.sh).
 # Sumber kebenaran #1: di-hardcode SAAT BUILD oleh .githooks/pre-commit dari file
 # VERSION. Sebelumnya manual -> sering terlewat saat bump (v1.13.34 vs VERSION v1.14.0).
-_mt_version="v26.12.32"
+_mt_version="v26.12.33"
 [ -n "${MYTUNNEL_VERSION:-}" ] && _mt_version="$MYTUNNEL_VERSION"
 if [ -z "$_mt_version" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" ]; then
   _mt_version=$(head -1 "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/VERSION" 2>/dev/null | tr -d ' \r\n')
