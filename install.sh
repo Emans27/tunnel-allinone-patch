@@ -19443,11 +19443,11 @@ mkdir -p "${BASE}/etc/profile.d" 2>/dev/null || true
 cat > "${BASE}/etc/profile.d/mytunnel.sh" << '__EMBED_EOF__'
 #!/bin/sh
 # /etc/profile.d/mytunnel.sh - auto buka menu untuk sesi SSH interaktif
-[ -n "${MYTUNNEL_DISABLE_AUTOMENU:-}" ] && return 0 2>/dev/null || exit 0
-[ -n "${MYTUNNEL_AUTOMENU_SHOWN:-}" ] && return 0 2>/dev/null || exit 0
-case "$-" in *i*) ;; *) return 0 2>/dev/null || exit 0;; esac
-[ -t 0 ] && [ -t 1 ] || return 0 2>/dev/null || exit 0
-[ -n "${SSH_CONNECTION:-}" ] || [ -n "${SSH_TTY:-}" ] || return 0 2>/dev/null || exit 0
+if [ -n "${MYTUNNEL_DISABLE_AUTOMENU:-}" ]; then return 0; fi
+if [ -n "${MYTUNNEL_AUTOMENU_SHOWN:-}" ]; then return 0; fi
+case "$-" in *i*) ;; *) return 0;; esac
+if [ ! -t 0 ] || [ ! -t 1 ]; then return 0; fi
+if [ -z "${SSH_CONNECTION:-}" ] && [ -z "${SSH_TTY:-}" ]; then return 0; fi
 export MYTUNNEL_AUTOMENU_SHOWN=1
 if [ -x /usr/local/bin/menu ]; then
   /usr/local/bin/menu
